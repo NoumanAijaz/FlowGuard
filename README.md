@@ -12,8 +12,8 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-AGPL_3.0-blue.svg" alt="License: AGPL 3.0"></a>
   <img src="https://img.shields.io/badge/Python-3.8%2B-blue?logo=python&logoColor=white" alt="Python 3.8+">
   <img src="https://img.shields.io/badge/Platform-Windows_10_%7C_11-0078D6?logo=windows&logoColor=white" alt="Platform: Windows 10 | 11">
-  <a href="https://github.com/your-username/FlowGuard/actions/workflows/ci.yml"><img src="https://img.shields.io/badge/CI-Passing-brightgreen?logo=github-actions&logoColor=white" alt="CI Status"></a>
-  <a href="https://github.com/your-username/FlowGuard/releases"><img src="https://img.shields.io/badge/Release-v1.0.0-orange" alt="Latest Release"></a>
+  <a href="https://github.com/NoumanAijaz/FlowGuard/actions/workflows/ci.yml"><img src="https://img.shields.io/badge/CI-Passing-brightgreen?logo=github-actions&logoColor=white" alt="CI Status"></a>
+  <a href="https://github.com/NoumanAijaz/FlowGuard/releases"><img src="https://img.shields.io/badge/Release-v1.0.0-orange" alt="Latest Release"></a>
 </p>
 
 ---
@@ -85,7 +85,7 @@ flowchart TD
 
 1. **Clone the repository**:
    ```bash
-   git clone https://github.com/your-username/FlowGuard.git
+   git clone https://github.com/NoumanAijaz/FlowGuard.git
    cd FlowGuard
    ```
 

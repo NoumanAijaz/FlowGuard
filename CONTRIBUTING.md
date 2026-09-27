@@ -15,7 +15,7 @@ By participating in this project, you agree to abide by our [Code of Conduct](CO
 ## How Can I Contribute?
 
 ### 1. Reporting Bugs
-- Check the [issue tracker](https://github.com/your-username/FlowGuard/issues) to make sure the bug hasn't already been reported.
+- Check the [issue tracker](https://github.com/NoumanAijaz/FlowGuard/issues) to make sure the bug hasn't already been reported.
 - If it hasn't, open a new issue using the [Bug Report template](.github/ISSUE_TEMPLATE/bug_report.md).
 - Include clear reproduction steps, environment details (Windows version, Python version), and relevant error messages/screenshots.
 
@@ -42,7 +42,7 @@ By participating in this project, you agree to abide by our [Code of Conduct](CO
 ### Steps
 1. **Fork and clone** your fork:
    ```bash
-   git clone https://github.com/<your-username>/FlowGuard.git
+   git clone https://github.com/NoumanAijaz/FlowGuard.git
    cd FlowGuard
    ```
 
