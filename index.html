@@ -5,482 +5,484 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>FlowGuard</title>
     <link rel="stylesheet" href="style.css">
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700;800&family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
     <script src="chart.umd.min.js"></script>
-    <script>
-        if (typeof Chart === 'undefined') {
-            var s = document.createElement('script');
-            s.src = 'https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js';
-            s.async = false;
-            s.onerror = function() { console.warn('Chart.js CDN fallback failed'); };
-            document.head.appendChild(s);
-        }
-    </script>
 </head>
 <body>
-    <a href="#dashboard" class="skip-link">Skip to main content</a>
+    <a href="#main-content" class="skip-link">Skip to main content</a>
     <div class="app-container">
         <!-- Sidebar -->
         <aside class="sidebar" aria-label="Main navigation">
             <div class="logo">
-                <img src="logo.png" alt="FlowGuard Logo" class="logo-img" onerror="this.style.display='none'">
-                <h1>Flow<span>Guard</span></h1>
+                <span class="brand-mark" aria-hidden="true"><i class="fas fa-shield-halved"></i></span>
+                <div class="brand-copy"><h1>FlowGuard</h1><span>Network console</span></div>
             </div>
             <nav aria-label="Primary">
-                <ul class="nav-links" role="list">
-                    <li role="button" tabindex="0" class="active" data-page="dashboard" aria-current="page"><i class="fas fa-chart-line" aria-hidden="true"></i> Dashboard</li>
-                    <li role="button" tabindex="0" data-page="network"><i class="fas fa-wifi" aria-hidden="true"></i> Network Devices</li>
-                    <li role="button" tabindex="0" data-page="firewall"><i class="fas fa-shield-halved" aria-hidden="true"></i> Firewall Rules</li>
-                    <li role="button" tabindex="0" data-page="optimizer"><i class="fas fa-rocket" aria-hidden="true"></i> Optimizer</li>
-                    <li class="has-submenu" id="settings-parent">
-                        <div class="submenu-trigger" role="button" tabindex="0" aria-expanded="false" aria-controls="settings-submenu" onclick="toggleSettingsSubmenu(event)" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();toggleSettingsSubmenu(event);}">
-                            <span><i class="fas fa-cog" aria-hidden="true"></i> Settings</span>
-                            <i class="fas fa-chevron-down toggle-icon" aria-hidden="true"></i>
-                        </div>
-                        <ul class="submenu" id="settings-submenu" role="list">
-                            <li role="button" tabindex="0" data-page="usage"><i class="fas fa-database" aria-hidden="true"></i> Usage Stats</li>
-                            <li role="button" tabindex="0" data-page="settings"><i class="fas fa-sliders-h" aria-hidden="true"></i> Preferences</li>
-                        </ul>
-                    </li>
+                <p class="nav-heading" id="monitor-nav-heading">Monitor</p>
+                <ul class="nav-links" aria-labelledby="monitor-nav-heading">
+                    <li role="button" tabindex="0" class="active" data-page="dashboard" data-page-label="Overview" aria-current="page"><i class="fas fa-chart-line" aria-hidden="true"></i><span>Overview</span></li>
+                    <li role="button" tabindex="0" data-page="firewall" data-page-label="Firewall"><i class="fas fa-shield-halved" aria-hidden="true"></i><span>Firewall</span></li>
+                    <li role="button" tabindex="0" data-page="usage" data-page-label="Usage"><i class="fas fa-chart-column" aria-hidden="true"></i><span>Usage</span></li>
+                    <li role="button" tabindex="0" data-page="network" data-page-label="Network tools"><i class="fas fa-network-wired" aria-hidden="true"></i><span>Network tools</span></li>
+                </ul>
+                <p class="nav-heading" id="system-nav-heading">System</p>
+                <ul class="nav-links" aria-labelledby="system-nav-heading">
+                    <li role="button" tabindex="0" data-page="optimizer" data-page-label="Optimizer"><i class="fas fa-gauge-high" aria-hidden="true"></i><span>Optimizer</span></li>
+                    <li role="button" tabindex="0" data-page="settings" data-page-label="Settings"><i class="fas fa-sliders" aria-hidden="true"></i><span>Settings</span></li>
                 </ul>
             </nav>
             <div class="sidebar-footer">
-                <button id="lockdown-btn" class="btn-lockdown" onclick="toggleLockdown()" aria-pressed="false" aria-label="Toggle global lockdown">
-                    <i class="fas fa-hand-paper" aria-hidden="true"></i> <span>Enable Lockdown</span>
-                </button>
                 <div class="admin-badge" id="admin-status" aria-live="polite">
-                    <i class="fas fa-user-shield" aria-hidden="true"></i> User Mode
+                    <i class="fas fa-user-shield" aria-hidden="true"></i> Checking access
                 </div>
+                <button type="button" id="lockdown-btn" class="btn-lockdown" onclick="toggleLockdown()" aria-pressed="false" aria-label="Toggle global lockdown">
+                    <i class="fas fa-lock" aria-hidden="true"></i><span>Enable lockdown</span>
+                </button>
             </div>
         </aside>
 
-        <!-- Main Content -->
-        <main class="main-content" id="main-content">
-            <!-- Dashboard Page -->
-            <section id="dashboard" class="page active" aria-labelledby="dashboard-heading">
-                <div class="page-header">
-                    <h2 id="dashboard-heading">Dashboard Overview</h2>
-                    <p>Monitor real-time network traffic and filter active process connections.</p>
-                </div>
-                
-                <!-- Dashboard Header -->
-                <header class="header">
-                    <div class="header-left">
-                        <div class="search-bar">
-                            <i class="fas fa-search" aria-hidden="true"></i>
-                            <input type="text" placeholder="Search processes..." aria-label="Search processes">
+        <div class="workspace">
+            <header class="workspace-topbar">
+                <nav class="workspace-breadcrumb" aria-label="Current location">
+                    <span class="workspace-root">Workspace</span>
+                    <i class="fas fa-chevron-right" aria-hidden="true"></i>
+                    <span id="workspace-page">Overview</span>
+                </nav>
+                <span class="workspace-status" id="workspace-status" role="status">Connecting</span>
+            </header>
+            <main class="main-content" id="main-content" tabindex="-1">
+                <!-- Dashboard Page -->
+                <section id="dashboard" class="page active" aria-labelledby="dashboard-heading">
+                    <header class="page-header">
+                        <div class="page-intro">
+                            <h2 id="dashboard-heading">Network overview</h2>
+                            <p>Monitor connection activity and control access for running applications.</p>
                         </div>
-                        <div class="status-indicators">
-                            <div class="indicator">
-                                <span class="label">UPLOAD</span>
-                                <span class="value" id="total-upload">0 KB/s</span>
-                            </div>
-                            <div class="indicator">
-                                <span class="label">DOWNLOAD</span>
-                                <span class="value" id="total-download">0 KB/s</span>
-                            </div>
+                        <div class="page-actions">
+                            <button type="button" class="btn btn-secondary" onclick="refreshProcesses()"><i class="fas fa-arrows-rotate" aria-hidden="true"></i> Refresh processes</button>
                         </div>
-                    </div>
-                    
-                    <div id="dashboard-stats" class="header-right">
-                        <div class="stats-grid">
-                            <div class="card chart-card">
-                                <div class="card-header">
-                                    <h3>Network Traffic</h3>
-                                    <div class="card-actions">
-                                        <span class="time-range">Live</span>
-                                    </div>
-                                </div>
-                                <div class="chart-container">
-                                    <canvas id="trafficChart" role="img" aria-label="Live network traffic upload and download chart"></canvas>
-                                </div>
-                            </div>
-                        </div>
-                    </div>
-                </header>
+                    </header>
 
-                <!-- User Applications Section -->
-                <div class="process-section">
-                    <div class="section-header">
-                        <h3>User Applications</h3>
-                        <button class="btn btn-secondary" onclick="refreshProcesses()" aria-label="Refresh process list"><i class="fas fa-sync-alt" aria-hidden="true"></i> Refresh</button>
+                    <div class="metric-grid" role="group" aria-label="Current network activity">
+                        <article class="metric-card metric-download">
+                            <i class="fas fa-arrow-down metric-icon" aria-hidden="true"></i>
+                            <div class="metric-content"><h3 class="metric-label">Download</h3><div class="metric-value" id="total-download">0 B/s</div></div>
+                        </article>
+                        <article class="metric-card metric-upload">
+                            <i class="fas fa-arrow-up metric-icon" aria-hidden="true"></i>
+                            <div class="metric-content"><h3 class="metric-label">Upload</h3><div class="metric-value" id="total-upload">0 B/s</div></div>
+                        </article>
+                        <article class="metric-card metric-applications">
+                            <i class="fas fa-window-restore metric-icon" aria-hidden="true"></i>
+                            <div class="metric-content"><h3 class="metric-label">Active applications</h3><div class="metric-value" id="summary-active">—</div></div>
+                        </article>
                     </div>
-                    <div class="process-table-container">
-                            <table class="process-table">
+
+                    <div class="dashboard-grid">
+                        <article id="dashboard-stats" class="card chart-card">
+                            <div class="card-header">
+                                <div class="card-title"><h3>Network throughput</h3><p>Traffic across monitored adapters</p></div>
+                                <div class="chart-meta">
+                                    <time id="dashboard-last-sample" class="time-range">Awaiting sample</time>
+                                    <div class="chart-legend"><span class="legend-download">Download</span><span class="legend-upload">Upload</span></div>
+                                </div>
+                            </div>
+                            <div class="chart-container">
+                                <canvas id="trafficChart" role="img" aria-label="Live network upload and download throughput"></canvas>
+                            </div>
+                        </article>
+                        <article class="card firewall-overview">
+                            <div class="card-header">
+                                <h3>Firewall status</h3>
+                                <i class="fas fa-shield-halved card-icon" aria-hidden="true"></i>
+                            </div>
+                            <dl class="status-list">
+                                <div class="status-row"><dt>Global lockdown</dt><dd class="firewall-state" id="dashboard-lockdown-status">Checking</dd></div>
+                            <div class="status-row"><dt>Application block rules</dt><dd id="dashboard-rule-count" class="data-mono">—</dd></div>
+                            <div class="status-row"><dt>Session privileges</dt><dd id="dashboard-privilege">Checking</dd></div>
+                            </dl>
+                            <button type="button" class="btn btn-secondary firewall-link" id="dashboard-open-firewall">Manage firewall <i class="fas fa-arrow-right" aria-hidden="true"></i></button>
+                        </article>
+                    </div>
+
+                    <div class="process-section card">
+                        <div class="section-header">
+                            <div class="card-title"><h3>User applications</h3><p>Applications with open network connections</p></div>
+                            <div class="card-actions">
+                                <div class="search-bar">
+                                    <i class="fas fa-search" aria-hidden="true"></i>
+                                    <label for="dashboard-process-search" class="sr-only">Filter network processes</label>
+                                    <input type="search" id="dashboard-process-search" placeholder="Name, path, or PID">
+                                </div>
+                            </div>
+                        </div>
+                        <div class="process-table-container">
+                            <table class="process-table" aria-label="User applications">
                                 <thead>
                                     <tr>
                                         <th scope="col" class="sortable" data-sort="name" aria-sort="none">Application</th>
                                         <th scope="col" class="sortable" data-sort="pid" aria-sort="none">PID</th>
                                         <th scope="col">Status</th>
-                                        <th scope="col" class="sortable" data-sort="net" aria-sort="none" title="Process I/O rate (Disk and OS reads/writes)">I/O Rate</th>
-                                        <th scope="col">Protection</th>
+                                        <th scope="col" class="sortable" data-sort="net" aria-sort="none" title="Process I/O includes disk and operating system reads and writes">I/O rate</th>
+                                        <th scope="col">Block network</th>
                                     </tr>
                                 </thead>
                                 <tbody id="user-process-list">
                                     <tr>
-                                        <td colspan="5" class="loading-cell">Scanning for network activity...</td>
+                                        <td colspan="5" class="loading-cell">Waiting for network activity…</td>
                                     </tr>
                                 </tbody>
                             </table>
+                        </div>
                     </div>
-                </div>
 
-                <!-- System Processes Section -->
-                <div class="process-section" style="margin-top: 35px;">
-                    <div class="section-header">
-                        <h3 style="color: var(--text-muted); font-size: 15px;">Essential System Processes</h3>
-                        <span class="time-range" style="background: rgba(255, 190, 11, 0.08); color: var(--warning); border-radius: 8px;">System Core</span>
-                    </div>
-                    <div class="process-table-container" style="border-color: rgba(255, 190, 11, 0.05);">
-                            <table class="process-table">
+                    <!-- System Processes Section -->
+                    <div class="process-section card">
+                        <div class="section-header">
+                            <h3>System processes</h3>
+                        </div>
+                        <div class="process-table-container">
+                            <table class="process-table" aria-label="System processes">
                                 <thead>
                                     <tr>
-                                        <th scope="col" class="sortable" data-sort="name" aria-sort="none">System Component</th>
+                                        <th scope="col" class="sortable" data-sort="name" aria-sort="none">System component</th>
                                         <th scope="col" class="sortable" data-sort="pid" aria-sort="none">PID</th>
                                         <th scope="col">Status</th>
-                                        <th scope="col" class="sortable" data-sort="net" aria-sort="none" title="Process I/O rate (Disk and OS reads/writes)">I/O Rate</th>
-                                        <th scope="col">Protection</th>
+                                        <th scope="col" class="sortable" data-sort="net" aria-sort="none" title="Process I/O rate (Disk and OS reads/writes)">I/O rate</th>
+                                        <th scope="col">Block network</th>
                                     </tr>
                                 </thead>
                                 <tbody id="system-process-list">
                                     <tr>
-                                        <td colspan="5" class="loading-cell">Scanning for system components...</td>
+                                        <td colspan="5" class="loading-cell">Waiting for system processes…</td>
                                     </tr>
                                 </tbody>
                             </table>
-                    </div>
-                </div>
-            </section>
-
-            <!-- Firewall Page -->
-            <section id="firewall" class="page" aria-labelledby="firewall-heading">
-                <div class="page-header">
-                    <h2 id="firewall-heading">Firewall Profiles</h2>
-                    <p>Review blocked application rules and restore network access permissions.</p>
-                </div>
-                
-                <div class="card">
-                    <div class="card-header">
-                        <h3>Firewall Rules</h3>
-                    </div>
-                    <div class="process-table-container">
-                        <table class="process-table">
-                            <thead>
-                                <tr>
-                                    <th scope="col">Rule Name</th>
-                                    <th scope="col">Application Path</th>
-                                    <th scope="col">Action</th>
-                                    <th scope="col">Status</th>
-                                </tr>
-                            </thead>
-                            <tbody id="rules-list">
-                                <tr>
-                                    <td colspan="4" class="loading-cell">No custom rules found.</td>
-                                </tr>
-                            </tbody>
-                        </table>
-                    </div>
-                </div>
-            </section>
-
-            <!-- Usage Page -->
-            <section id="usage" class="page" aria-labelledby="usage-heading">
-                <div class="page-header">
-                    <h2 id="usage-heading">Data Usage Stats</h2>
-                    <p>Track data transmitted and received by the system, with history and export.</p>
-                </div>
-
-                <div class="usage-period-grid">
-                    <div class="card usage-card">
-                        <h3><i class="fas fa-calendar-day" style="color: var(--accent-cyan); margin-right: 8px;" aria-hidden="true"></i> Today</h3>
-                        <div class="usage-figures">
-                            <div class="usage-figure"><span class="label">UPLOAD</span><span class="value" id="totals-today-up">0 B</span></div>
-                            <div class="usage-figure"><span class="label">DOWNLOAD</span><span class="value" id="totals-today-down">0 B</span></div>
                         </div>
                     </div>
-                    <div class="card usage-card">
-                        <h3><i class="fas fa-calendar-week" style="color: var(--accent-purple); margin-right: 8px;" aria-hidden="true"></i> Last 7 Days</h3>
-                        <div class="usage-figures">
-                            <div class="usage-figure"><span class="label">UPLOAD</span><span class="value" id="totals-week-up">0 B</span></div>
-                            <div class="usage-figure"><span class="label">DOWNLOAD</span><span class="value" id="totals-week-down">0 B</span></div>
+                </section>
+
+                <!-- Firewall Page -->
+                <section id="firewall" class="page" aria-labelledby="firewall-heading">
+                    <header class="page-header">
+                        <div class="page-intro">
+                            <h2 id="firewall-heading">Firewall</h2>
+                            <p>Inspect FlowGuard rules and restore network access to blocked applications.</p>
                         </div>
-                    </div>
-                    <div class="card usage-card">
-                        <h3><i class="fas fa-calendar-alt" style="color: var(--success); margin-right: 8px;" aria-hidden="true"></i> Last 30 Days</h3>
-                        <div class="usage-figures">
-                            <div class="usage-figure"><span class="label">UPLOAD</span><span class="value" id="totals-month-up">0 B</span></div>
-                            <div class="usage-figure"><span class="label">DOWNLOAD</span><span class="value" id="totals-month-down">0 B</span></div>
+                        <div class="page-actions">
+                            <button type="button" class="btn btn-secondary" onclick="refreshFirewall()"><i class="fas fa-arrows-rotate" aria-hidden="true"></i> Refresh rules</button>
                         </div>
-                    </div>
-                </div>
+                    </header>
 
-                <div class="card">
-                    <div class="card-header">
-                        <h3>Daily Usage History (30 Days)</h3>
-                        <button class="btn btn-secondary" onclick="exportUsageCsv()" aria-label="Export usage as CSV"><i class="fas fa-file-export" aria-hidden="true"></i> Export CSV</button>
-                    </div>
-                    <div class="chart-container usage-chart-container">
-                        <canvas id="usageChart" role="img" aria-label="Daily usage history for the last 30 days"></canvas>
-                    </div>
-                    <p style="font-size: 12px; color: var(--text-muted); margin-top: 12px;">
-                        Usage is recorded while FlowGuard runs. History older than 30 days is pruned automatically.
-                    </p>
-                </div>
-            </section>
-
-            <!-- Network Page -->
-            <section id="network" class="page" aria-labelledby="network-heading">
-                <div class="page-header">
-                    <h2 id="network-heading">Network Devices</h2>
-                    <p>Scan your local subnet, test connection speed, and check latency to any host.</p>
-                </div>
-                
-                <div class="card">
-                    <div class="card-header">
-                        <h3>Devices on my Network</h3>
-                        <button class="btn btn-secondary" onclick="refreshNetwork()" aria-label="Scan network devices"><i class="fas fa-sync-alt" aria-hidden="true"></i> Scan</button>
-                    </div>
-                    <div class="process-table-container">
-                        <table class="process-table">
-                            <thead>
-                                <tr>
-                                    <th scope="col">IP Address</th>
-                                    <th scope="col">MAC Address</th>
-                                    <th scope="col">Type</th>
-                                </tr>
-                            </thead>
-                            <tbody id="network-list">
-                                <tr>
-                                    <td colspan="3" class="loading-cell">Click Scan to discover devices...</td>
-                                </tr>
-                            </tbody>
-                        </table>
-                    </div>
-                </div>
-
-                <div class="network-tools-grid">
-                    <div class="card" style="margin-bottom: 0;">
+                    <div class="card process-section">
                         <div class="card-header">
-                            <h3><i class="fas fa-tachometer-alt" style="color: var(--accent-cyan); margin-right: 10px;" aria-hidden="true"></i> Speed Test</h3>
+                            <h3>Application rules</h3>
                         </div>
-                        <p style="font-size: 13px; color: var(--text-muted);">Downloads a test file from a public server for up to 8 seconds and measures throughput.</p>
-                        <div style="display: flex; align-items: center; gap: 15px; margin-top: 18px;">
-                            <button id="btn-speed-test" class="btn" style="background: linear-gradient(135deg, var(--accent-cyan), var(--accent-blue)); color: #07080b; font-weight: 700;" onclick="runSpeedTest()">
-                                <i class="fas fa-bolt" aria-hidden="true"></i> Start Test
-                            </button>
-                            <div id="speed-result" class="tool-result" aria-live="polite"></div>
-                        </div>
-                    </div>
-
-                    <div class="card" style="margin-bottom: 0;">
-                        <div class="card-header">
-                            <h3><i class="fas fa-wave-square" style="color: var(--success); margin-right: 10px;" aria-hidden="true"></i> Ping / Latency</h3>
-                        </div>
-                        <div class="search-bar" style="margin-bottom: 14px;">
-                            <i class="fas fa-server" aria-hidden="true"></i>
-                            <label for="ping-input" class="sr-only">Hostname or IP</label>
-                            <input type="text" id="ping-input" placeholder="Hostname or IP, e.g. 1.1.1.1" value="1.1.1.1" aria-label="Hostname or IP to ping">
-                        </div>
-                        <div style="display: flex; align-items: center; gap: 15px;">
-                            <button id="btn-ping" class="btn btn-secondary" onclick="runPingTest()">Send 4 Pings</button>
-                            <div id="ping-result" class="tool-result" aria-live="polite"></div>
-                        </div>
-                    </div>
-                </div>
-            </section>
-
-            <!-- Optimizer Page -->
-            <section id="optimizer" class="page" aria-labelledby="optimizer-heading">
-                <div class="page-header">
-                    <h2 id="optimizer-heading">System Optimizer</h2>
-                    <p>Clean temporary system logs, web caches, and terminate memory-intensive processes.</p>
-                </div>
-                
-                <div class="optimizer-grid">
-                    <!-- Temp File Cleaner -->
-                    <div class="card optimizer-card">
-                        <div class="card-header optimizer-card-head">
-                            <h3><i class="fas fa-broom" style="color: var(--success); margin-right: 10px;" aria-hidden="true"></i> Temp File Cleaner</h3>
-                            <div class="optimizer-head-actions">
-                                <button id="btn-select-all" class="btn btn-secondary btn-sm" onclick="toggleSelectAllCleaner(this)" aria-label="Select or deselect all categories" disabled>Select all</button>
-                                <button id="btn-scan" class="btn btn-secondary btn-sm" onclick="scanTempFiles()" aria-label="Scan for temporary files"><i class="fas fa-search" aria-hidden="true"></i> Scan</button>
-                            </div>
-                        </div>
-                        <div class="cleaner-progress hidden" id="cleaner-progress" aria-live="polite">
-                            <div class="cleaner-progress-bar"><span id="cleaner-progress-fill"></span></div>
-                            <span id="cleaner-progress-label">Scanning…</span>
-                        </div>
-                        <div class="cleaner-container">
-                            <div id="cleaner-list" class="cleaner-list">
-                                <div class="loading-cell cleaner-empty">
-                                    <i class="fas fa-magic" aria-hidden="true"></i>
-                                    <span>Click <strong>Scan</strong> to identify junk files taking up space on your disk.</span>
-                                </div>
-                            </div>
-                            <div class="cleaner-actions">
-                                <div class="total-selected-freed">
-                                    <div>
-                                        <span class="label">Estimated Space</span>
-                                        <strong id="estimated-clean-size">0 B</strong>
-                                    </div>
-                                    <span class="cleaner-count" id="estimated-clean-count" aria-live="polite"></span>
-                                </div>
-                                <button id="btn-clean" class="btn btn-clean" onclick="cleanTempFiles()" disabled>
-                                    <i class="fas fa-trash-alt" aria-hidden="true"></i> Clean Selected
-                                </button>
-                            </div>
-                        </div>
-                    </div>
-
-                    <!-- RAM Process Optimizer -->
-                    <div class="card optimizer-card">
-                        <div class="card-header optimizer-card-head optimizer-mem-head">
-                            <div class="optimizer-title-wrap">
-                                <h3><i class="fas fa-memory" style="color: var(--accent-cyan); margin-right: 10px;" aria-hidden="true"></i> Active Memory Usage</h3>
-                                <span class="mem-summary" id="mem-summary" aria-live="polite"></span>
-                            </div>
-                            <div class="optimizer-mem-tools">
-                                <div class="search-bar mem-search">
-                                    <i class="fas fa-search" aria-hidden="true"></i>
-                                    <label for="proc-search" class="sr-only">Search processes</label>
-                                    <input type="text" id="proc-search" placeholder="Search processes..." aria-label="Search running processes">
-                                </div>
-                                <button id="btn-mem-refresh" class="btn btn-secondary btn-sm" onclick="refreshRunningProcesses()" aria-label="Refresh running processes"><i class="fas fa-sync-alt" aria-hidden="true"></i> Refresh</button>
-                            </div>
-                        </div>
-                        <div class="process-table-container mem-table-wrap">
-                            <table class="process-table mem-table">
+                        <div class="process-table-container">
+                            <table class="process-table" aria-label="Application firewall rules">
                                 <thead>
                                     <tr>
-                                        <th scope="col">Process</th>
-                                        <th scope="col">PID</th>
-                                        <th scope="col">RAM Usage</th>
+                                        <th scope="col">Rule name</th>
+                                        <th scope="col">Executable path</th>
+                                        <th scope="col">Status</th>
                                         <th scope="col"><span class="sr-only">Actions</span></th>
                                     </tr>
                                 </thead>
-                                <tbody id="running-procs-list">
+                                <tbody id="rules-list">
                                     <tr>
-                                        <td colspan="4" class="loading-cell">Loading running processes...</td>
+                                        <td colspan="4" class="loading-cell">Waiting for firewall rules…</td>
                                     </tr>
                                 </tbody>
                             </table>
                         </div>
-                        <p class="optimizer-hint">Right-click a row for details, or <i class="fas fa-times" aria-hidden="true"></i> to end a task. System processes are locked.</p>
                     </div>
-                </div>
-            </section>
+                </section>
 
+                <!-- Usage Page -->
+                <section id="usage" class="page" aria-labelledby="usage-heading">
+                    <header class="page-header">
+                        <div class="page-intro">
+                            <h2 id="usage-heading">Data usage</h2>
+                            <p>Review transmitted and received data recorded while FlowGuard is running.</p>
+                        </div>
+                        <div class="page-actions">
+                            <button type="button" class="btn btn-secondary" onclick="exportUsageCsv()"><i class="fas fa-file-export" aria-hidden="true"></i> Export CSV</button>
+                        </div>
+                    </header>
 
-            <!-- Settings Page -->
-            <section id="settings" class="page" aria-labelledby="settings-heading">
-                <div class="page-header">
-                    <h2 id="settings-heading">Application Settings</h2>
-                    <p>Customize FlowGuard preferences, database logs, and dashboard notification warnings.</p>
-                </div>
-                
-                <div class="card" style="max-width: 600px;">
-                    <h3><i class="fas fa-sliders-h" style="color: var(--accent-cyan); margin-right: 10px;" aria-hidden="true"></i> General Preferences</h3>
-                    
-                    <div style="margin-top: 30px;">
-                        <div class="toggle-container" style="display: flex; justify-content: space-between; align-items: center; padding: 15px 0; border-bottom: 1px solid var(--border-color);">
-                            <div>
-                                <label for="pref-notifications" style="font-weight: 600; font-size: 15px; cursor: pointer;">Enable Notifications</label>
-                                <p style="font-size: 12px; color: var(--text-muted); margin-top: 5px;">Show toast popups for new apps and events.</p>
+                    <div class="usage-period-grid">
+                        <div class="card usage-card">
+                            <h3><i class="fas fa-calendar-day card-icon" aria-hidden="true"></i> Today</h3>
+                            <div class="usage-figures">
+                                <div class="usage-figure"><span class="label">Download</span><span class="value" id="totals-today-down">0 B</span></div>
+                                <div class="usage-figure"><span class="label">Upload</span><span class="value" id="totals-today-up">0 B</span></div>
                             </div>
-                            <label class="switch">
-                                <input type="checkbox" id="pref-notifications" checked onchange="updatePreferences()">
-                                <span class="slider round"></span>
-                            </label>
+                        </div>
+                        <div class="card usage-card">
+                            <h3><i class="fas fa-calendar-week card-icon" aria-hidden="true"></i> Last 7 days</h3>
+                            <div class="usage-figures">
+                                <div class="usage-figure"><span class="label">Download</span><span class="value" id="totals-week-down">0 B</span></div>
+                                <div class="usage-figure"><span class="label">Upload</span><span class="value" id="totals-week-up">0 B</span></div>
+                            </div>
+                        </div>
+                        <div class="card usage-card">
+                            <h3><i class="fas fa-calendar-alt card-icon" aria-hidden="true"></i> Last 30 days</h3>
+                            <div class="usage-figures">
+                                <div class="usage-figure"><span class="label">Download</span><span class="value" id="totals-month-down">0 B</span></div>
+                                <div class="usage-figure"><span class="label">Upload</span><span class="value" id="totals-month-up">0 B</span></div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="card chart-card">
+                        <div class="card-header">
+                            <div class="card-title"><h3>Daily usage</h3><p>Last 30 days</p></div>
+                        </div>
+                        <div class="chart-container usage-chart-container">
+                            <canvas id="usageChart" role="img" aria-label="Daily usage history for the last 30 days"></canvas>
+                        </div>
+                    </div>
+                </section>
+
+                <!-- Network Page -->
+                <section id="network" class="page" aria-labelledby="network-heading">
+                    <header class="page-header">
+                        <div class="page-intro">
+                            <h2 id="network-heading">Network tools</h2>
+                            <p>Measure download speed and latency, and inspect known local devices.</p>
+                        </div>
+                    </header>
+
+                    <div class="network-tools-grid">
+                        <div class="card tool-card">
+                            <div class="card-header">
+                                <h3><i class="fas fa-gauge-high card-icon" aria-hidden="true"></i> Download speed</h3>
+                            </div>
+                            <p class="tool-copy">Measure throughput using a public test server.</p>
+                            <div class="tool-actions">
+                                <button type="button" id="btn-speed-test" class="btn btn-primary" onclick="runSpeedTest()">
+                                    <i class="fas fa-bolt" aria-hidden="true"></i> Start test
+                                </button>
+                                <div id="speed-result" class="tool-result" aria-live="polite"></div>
+                            </div>
                         </div>
 
-                        <div class="slider-container" style="padding: 20px 0; border-bottom: 1px solid var(--border-color);">
-                            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 15px;">
-                                <div>
-                                    <label for="pref-refresh-rate" style="font-weight: 600; font-size: 15px;">Dashboard Refresh Rate</label>
-                                    <p style="font-size: 12px; color: var(--text-muted); margin-top: 5px;">How often the process list updates.</p>
+                        <div class="card tool-card">
+                            <div class="card-header">
+                                <h3><i class="fas fa-wave-square card-icon" aria-hidden="true"></i> Ping and latency</h3>
+                            </div>
+                            <div class="search-bar">
+                                <i class="fas fa-server" aria-hidden="true"></i>
+                                <label for="ping-input" class="sr-only">Hostname or IP</label>
+                                <input type="text" id="ping-input" placeholder="Hostname or IP address" value="1.1.1.1" spellcheck="false">
+                            </div>
+                            <div class="tool-actions">
+                                <button type="button" id="btn-ping" class="btn btn-secondary" onclick="runPingTest()">Send 4 pings</button>
+                                <div id="ping-result" class="tool-result" aria-live="polite"></div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="card process-section">
+                        <div class="card-header">
+                            <h3>Local devices</h3>
+                            <button type="button" class="btn btn-secondary" onclick="refreshNetwork()"><i class="fas fa-arrows-rotate" aria-hidden="true"></i> Scan devices</button>
+                        </div>
+                        <div class="process-table-container">
+                            <table class="process-table" aria-label="Local network devices">
+                                <thead>
+                                    <tr>
+                                        <th scope="col">IP address</th>
+                                        <th scope="col">MAC address</th>
+                                        <th scope="col">Type</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="network-list">
+                                    <tr>
+                                        <td colspan="3" class="loading-cell">Scan to discover local devices.</td>
+                                    </tr>
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+                </section>
+
+                <!-- Optimizer Page -->
+                <section id="optimizer" class="page" aria-labelledby="optimizer-heading">
+                    <header class="page-header">
+                        <div class="page-intro">
+                            <h2 id="optimizer-heading">System optimizer</h2>
+                            <p>Reclaim disk space and inspect memory use by running processes.</p>
+                        </div>
+                    </header>
+
+                    <div class="optimizer-grid">
+                        <!-- Temp File Cleaner -->
+                        <div class="card optimizer-card">
+                            <div class="card-header optimizer-card-head">
+                                <h3><i class="fas fa-broom card-icon" aria-hidden="true"></i> Temporary files</h3>
+                                <div class="optimizer-head-actions">
+                                    <button id="btn-select-all" class="btn btn-secondary btn-sm" onclick="toggleSelectAllCleaner(this)" aria-label="Select or deselect all categories" disabled>Select all</button>
+                                    <button id="btn-scan" class="btn btn-secondary btn-sm" onclick="scanTempFiles()" aria-label="Scan for temporary files"><i class="fas fa-search" aria-hidden="true"></i> Scan</button>
                                 </div>
-                                <span id="pref-refresh-val" style="font-weight: 700; color: var(--accent-cyan);">2s</span>
                             </div>
-                            <input type="range" id="pref-refresh-rate" min="1" max="10" value="2" style="width: 100%; accent-color: var(--accent-cyan);" onchange="updatePreferences()" oninput="document.getElementById('pref-refresh-val').innerText = this.value + 's';" aria-valuetext="2 seconds">
-                        </div>
-                        
-                        <div class="toggle-container" style="display: flex; justify-content: space-between; align-items: center; padding: 15px 0;">
-                            <div>
-                                <label for="pref-startup" style="font-weight: 600; font-size: 15px; cursor: pointer;">Start with Windows</label>
-                                <p style="font-size: 12px; color: var(--text-muted); margin-top: 5px;">Launch FlowGuard automatically on boot.</p>
+                            <div class="cleaner-progress hidden" id="cleaner-progress" aria-live="polite">
+                                <div class="cleaner-progress-bar"><span id="cleaner-progress-fill"></span></div>
+                                <span id="cleaner-progress-label">Scanning…</span>
                             </div>
-                            <label class="switch">
-                                <input type="checkbox" id="pref-startup" onchange="updatePreferences()">
-                                <span class="slider round"></span>
-                            </label>
-                        </div>
-
-                        <div class="toggle-container" style="display: flex; justify-content: space-between; align-items: center; padding: 15px 0; border-bottom: 1px solid var(--border-color);">
-                            <div>
-                                <label for="pref-light-mode" style="font-weight: 600; font-size: 15px; cursor: pointer;"><i class="fas fa-moon" style="color: var(--accent-purple); margin-right: 8px;" aria-hidden="true"></i>Light Mode</label>
-                                <p style="font-size: 12px; color: var(--text-muted); margin-top: 5px;">Switch between dark and light themes.</p>
+                            <div class="cleaner-container">
+                                <div id="cleaner-list" class="cleaner-list">
+                                    <div class="loading-cell cleaner-empty">
+                                        <span>Scan for temporary files and caches.</span>
+                                    </div>
+                                </div>
+                                <div class="cleaner-actions">
+                                    <div class="total-selected-freed">
+                                        <div>
+                                            <span class="label">Estimated space</span>
+                                            <strong id="estimated-clean-size">0 B</strong>
+                                        </div>
+                                        <span class="cleaner-count" id="estimated-clean-count" aria-live="polite"></span>
+                                    </div>
+                                    <button id="btn-clean" class="btn btn-clean" onclick="cleanTempFiles()" disabled>
+                                        <i class="fas fa-trash-alt" aria-hidden="true"></i> Clean selected
+                                    </button>
+                                </div>
                             </div>
-                            <label class="switch">
-                                <input type="checkbox" id="pref-light-mode" onchange="updatePreferences()">
-                                <span class="slider round"></span>
-                            </label>
-                        </div>
-
-                        <div class="toggle-container" style="display: flex; justify-content: space-between; align-items: center; padding: 15px 0; border-bottom: 1px solid var(--border-color);">
-                            <div>
-                                <label for="pref-large-text" style="font-weight: 600; font-size: 15px; cursor: pointer;"><i class="fas fa-text-height" style="color: var(--accent-cyan); margin-right: 8px;" aria-hidden="true"></i>Larger Text</label>
-                                <p style="font-size: 12px; color: var(--text-muted); margin-top: 5px;">Increase font sizes for easier reading.</p>
-                            </div>
-                            <label class="switch">
-                                <input type="checkbox" id="pref-large-text" onchange="updatePreferences()">
-                                <span class="slider round"></span>
-                            </label>
                         </div>
 
-                        <div class="slider-container" style="padding: 20px 0 0 0;">
-                            <div style="margin-bottom: 15px;">
-                                <label for="pref-data-cap" style="font-weight: 600; font-size: 15px;"><i class="fas fa-tachometer-alt" style="color: var(--warning); margin-right: 8px;" aria-hidden="true"></i>Daily Data Cap</label>
-                                <p style="font-size: 12px; color: var(--text-muted); margin-top: 5px;">Get a warning toast when today's traffic reaches this limit. Set 0 to disable.</p>
+                        <!-- RAM Process Optimizer -->
+                        <div class="card optimizer-card">
+                            <div class="card-header optimizer-card-head optimizer-mem-head">
+                                <div class="optimizer-title-wrap">
+                                    <h3><i class="fas fa-memory card-icon" aria-hidden="true"></i> Process memory</h3>
+                                    <span class="mem-summary" id="mem-summary" aria-live="polite"></span>
+                                </div>
+                                <div class="optimizer-mem-tools">
+                                    <div class="search-bar mem-search">
+                                        <i class="fas fa-search" aria-hidden="true"></i>
+                                        <label for="proc-search" class="sr-only">Filter running processes</label>
+                                        <input type="search" id="proc-search" placeholder="Filter processes">
+                                    </div>
+                                    <button id="btn-mem-refresh" class="btn btn-secondary btn-sm" onclick="refreshRunningProcesses()" aria-label="Refresh running processes"><i class="fas fa-sync-alt" aria-hidden="true"></i> Refresh</button>
+                                </div>
                             </div>
-                            <div style="display: flex; align-items: center; gap: 12px;">
-                                <input type="number" id="pref-data-cap" min="0" max="9999" step="1" style="width: 110px; padding: 10px 14px; background: rgba(0,0,0,0.2); border: 1px solid var(--border-color); border-radius: 10px; color: var(--text-primary); font-size: 14px;" onchange="updatePreferences()">
-                                <span style="color: var(--text-muted); font-size: 13px;">GB / day</span>
+                            <div class="process-table-container mem-table-wrap">
+                                <table class="process-table mem-table" aria-label="Process memory usage">
+                                    <thead>
+                                        <tr>
+                                            <th scope="col">Process</th>
+                                            <th scope="col">PID</th>
+                                            <th scope="col">Memory</th>
+                                            <th scope="col"><span class="sr-only">Actions</span></th>
+                                        </tr>
+                                    </thead>
+                                    <tbody id="running-procs-list">
+                                        <tr>
+                                            <td colspan="4" class="loading-cell">Waiting for running processes…</td>
+                                        </tr>
+                                    </tbody>
+                                </table>
                             </div>
+                            <p class="optimizer-hint">Right-click a process for connection details and actions.</p>
                         </div>
                     </div>
-                </div>
+                </section>
 
-                <!-- About Card -->
-                <div class="card" style="max-width: 600px; margin-top: 25px;">
-                    <h3><i class="fas fa-circle-info" style="color: var(--accent-cyan); margin-right: 10px;" aria-hidden="true"></i> Tips</h3>
-                    <ul class="tips-list">
-                        <li>Right-click any process row for quick actions like viewing its connections, ending the task, or opening its file location.</li>
-                        <li>Click column headers in tables to sort them.</li>
-                        <li>The Traffic column shows an approximate per-app transfer rate.</li>
-                        <li>Use Lockdown to instantly cut all internet access, and Firewall Rules to review blocked apps.</li>
-                    </ul>
-                </div>
-            </section>
-        </main>
+
+                <section id="settings" class="page" aria-labelledby="settings-heading">
+                    <header class="page-header">
+                        <div class="page-intro">
+                            <h2 id="settings-heading">Settings</h2>
+                            <p>Set how FlowGuard runs, displays information, and alerts you.</p>
+                        </div>
+                    </header>
+
+                    <div class="settings-grid">
+                        <article class="card settings-card">
+                            <div class="card-header"><h3><i class="fas fa-display card-icon" aria-hidden="true"></i> Appearance</h3></div>
+                            <div class="setting-row">
+                                <div class="setting-copy">
+                                    <label for="pref-light-mode">Light theme</label>
+                                    <p>Use lighter surfaces throughout the console.</p>
+                                </div>
+                                <label class="switch">
+                                    <input type="checkbox" id="pref-light-mode" onchange="updatePreferences()">
+                                    <span class="slider"></span>
+                                </label>
+                            </div>
+                            <div class="setting-row">
+                                <div class="setting-copy">
+                                    <label for="pref-large-text">Larger text</label>
+                                    <p>Increase text size for easier reading.</p>
+                                </div>
+                                <label class="switch">
+                                    <input type="checkbox" id="pref-large-text" onchange="updatePreferences()">
+                                    <span class="slider"></span>
+                                </label>
+                            </div>
+                        </article>
+
+                        <article class="card settings-card">
+                            <div class="card-header"><h3><i class="fas fa-bell card-icon" aria-hidden="true"></i> Notifications</h3></div>
+                            <div class="setting-row">
+                                <div class="setting-copy">
+                                    <label for="pref-notifications">In-app notifications</label>
+                                    <p>Show alerts for newly detected apps and other events.</p>
+                                </div>
+                                <label class="switch">
+                                    <input type="checkbox" id="pref-notifications" checked onchange="updatePreferences()">
+                                    <span class="slider"></span>
+                                </label>
+                            </div>
+                            <div class="setting-row">
+                                <div class="setting-copy">
+                                    <label for="pref-data-cap">Daily data cap</label>
+                                    <p>Notify me when daily usage reaches this amount. Set to 0 to disable.</p>
+                                </div>
+                                <div class="setting-control field-unit">
+                                    <input type="number" id="pref-data-cap" min="0" max="9999" step="1" value="0" onchange="updatePreferences()">
+                                    <span>GB/day</span>
+                                </div>
+                            </div>
+                        </article>
+
+                        <article class="card settings-card">
+                            <div class="card-header"><h3><i class="fas fa-gear card-icon" aria-hidden="true"></i> Application</h3></div>
+                            <div class="setting-row">
+                                <div class="setting-copy">
+                                    <label for="pref-startup">Start with Windows</label>
+                                    <p>Launch FlowGuard automatically when you sign in.</p>
+                                </div>
+                                <label class="switch">
+                                    <input type="checkbox" id="pref-startup" onchange="updatePreferences()">
+                                    <span class="slider"></span>
+                                </label>
+                            </div>
+                            <div class="setting-row">
+                                <div class="setting-copy">
+                                    <label for="pref-refresh-rate">Dashboard refresh interval</label>
+                                    <p>How often traffic and process data refresh.</p>
+                                </div>
+                                <div class="setting-control">
+                                    <input type="range" id="pref-refresh-rate" min="1" max="10" value="2" onchange="updatePreferences()" oninput="document.getElementById('pref-refresh-val').textContent = this.value + 's'; this.setAttribute('aria-valuetext', this.value + ' seconds')" aria-valuetext="2 seconds">
+                                    <output id="pref-refresh-val" for="pref-refresh-rate">2s</output>
+                                </div>
+                            </div>
+                        </article>
+                    </div>
+                </section>
+            </main>
+        </div>
     </div>
 
     <!-- Toast Notification -->
     <div id="toast" class="toast" role="status" aria-live="polite" aria-atomic="true"></div>
 
     <!-- Context Menu -->
-    <div id="context-menu" class="context-menu" role="menu" aria-hidden="true" style="display: none; position: fixed; z-index: 1000; background: var(--bg-card); border: 1px solid var(--border-color); border-radius: 8px; box-shadow: 0 4px 12px rgba(0,0,0,0.5); padding: 5px 0; min-width: 180px;">
-        <div class="context-menu-item" id="ctx-view-connections" role="menuitem" tabindex="-1" style="padding: 10px 15px; cursor: pointer; color: var(--text-primary); font-size: 13px; display: flex; align-items: center; gap: 10px;">
-            <i class="fas fa-network-wired" style="color: var(--accent-cyan);" aria-hidden="true"></i> View Connections
-        </div>
-        <div class="context-menu-item" id="ctx-open-location" role="menuitem" tabindex="-1" style="padding: 10px 15px; cursor: pointer; color: var(--text-primary); font-size: 13px; display: flex; align-items: center; gap: 10px;">
-            <i class="fas fa-folder-open" style="color: var(--accent-cyan);" aria-hidden="true"></i> Open File Location
-        </div>
-        <div class="context-menu-item" id="ctx-end-task" role="menuitem" tabindex="-1" style="padding: 10px 15px; cursor: pointer; color: var(--danger); font-size: 13px; display: flex; align-items: center; gap: 10px;">
-            <i class="fas fa-times-circle" style="color: var(--danger);" aria-hidden="true"></i> <span id="ctx-end-task-label">End Task</span>
-        </div>
+    <div id="context-menu" class="context-menu" role="menu" aria-hidden="true">
+        <button type="button" class="context-menu-item" id="ctx-view-connections" role="menuitem" tabindex="-1"><i class="fas fa-network-wired" aria-hidden="true"></i> View connections</button>
+        <button type="button" class="context-menu-item" id="ctx-open-location" role="menuitem" tabindex="-1"><i class="fas fa-folder-open" aria-hidden="true"></i> Open file location</button>
+        <button type="button" class="context-menu-item context-menu-danger" id="ctx-end-task" role="menuitem" tabindex="-1"><i class="fas fa-times-circle" aria-hidden="true"></i> <span id="ctx-end-task-label">End task</span></button>
     </div>
 
     <!-- Modal -->
@@ -488,7 +490,7 @@
         <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="modal-title">
             <div class="modal-header">
                 <h3 id="modal-title"></h3>
-                <button id="modal-close" class="modal-close-btn" aria-label="Close dialog">&times;</button>
+                <button type="button" id="modal-close" class="modal-close-btn" aria-label="Close dialog">&times;</button>
             </div>
             <div id="modal-body" class="modal-body"></div>
         </div>

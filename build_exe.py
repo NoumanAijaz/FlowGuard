@@ -7,6 +7,7 @@ REQUIRED_ASSETS = ["index.html", "style.css", "script.js", "chart.umd.min.js", "
 OPTIONAL_ASSETS = ["icon.ico"]
 PINNED_PYINSTALLER = "pyinstaller==6.10.0"
 
+
 def check_assets():
     missing = []
     for asset in REQUIRED_ASSETS:
@@ -21,6 +22,7 @@ def check_assets():
             print(f"Warning: optional asset missing: {asset} (will skip icon)")
     return True
 
+
 def ensure_pyinstaller():
     try:
         import PyInstaller  # noqa: F401
@@ -33,6 +35,7 @@ def ensure_pyinstaller():
         except subprocess.CalledProcessError as e:
             print(f"Failed to install PyInstaller: {e}")
             return False
+
 
 def build():
     print("Starting build process for FlowGuard...")
@@ -58,12 +61,13 @@ def build():
     # --uac-admin only meaningful on Windows
     if is_windows:
         command.append("--uac-admin")
+        command.extend(["--hidden-import", "win32evtlog", "--hidden-import", "win32event"])
 
     # Icon only if present and on Windows (PyInstaller needs .ico)
-    if os.path.isfile("icon.ico"):
+    if is_windows and os.path.isfile("icon.ico"):
         command.extend(["--icon", "icon.ico"])
     else:
-        print("Skipping --icon (icon.ico not found)")
+        print("Skipping --icon (icon.ico not found or non-windows platform)")
 
     # Collect data files
     for asset in REQUIRED_ASSETS + OPTIONAL_ASSETS:
@@ -85,6 +89,7 @@ def build():
     except FileNotFoundError as e:
         print(f"\nBuild failed - file not found: {e}")
         sys.exit(1)
+
 
 if __name__ == "__main__":
     build()
