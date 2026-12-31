@@ -1130,6 +1130,77 @@ class TestFlowGuardApi(unittest.TestCase):
         listener.stop()
         self.assertFalse(listener.get_status().get("active"))
 
+    def test_get_app_info_returns_version_and_db_path(self):
+        info = self.api.get_app_info()
+        self.assertEqual(info["version"], app.APP_VERSION)
+        self.assertIn("db_path", info)
+        self.assertIn("data_dir", info)
+        self.assertIn("memory_fallback", info)
+        self.assertEqual(info["platform"], sys.platform)
+
+    def test_toggle_firewall_handles_none_or_empty_name(self):
+        with mock.patch.object(self.api, "is_admin", return_value=True):
+            res_none = self.api.toggle_firewall(None, sys.executable, True)
+            self.assertFalse(res_none["success"])
+            res_empty = self.api.toggle_firewall("   ", sys.executable, True)
+            self.assertFalse(res_empty["success"])
+
+    def test_parse_arp_output_localized_and_strict_ipv4(self):
+        sample = (
+            "Interface: 192.168.1.10 --- 0x5\n"
+            "  Internet Address      Physical Address      Type\n"
+            "  192.168.1.1           aa-bb-cc-dd-ee-ff     dinamico\n"
+            "  192.168.1.2           11-22-33-44-55-66     estatico\n"
+            "  192.168.1.255         ff-ff-ff-ff-ff-ff     static\n"
+            "  224.0.0.22            01-00-5e-00-00-16     static\n"
+            "  999.1.1.1             00-11-22-33-44-55     dynamic\n"
+            "  9999.1.1.1            00-11-22-33-44-55     dynamic\n"
+        )
+        res = mock.Mock(stdout=sample)
+        with mock.patch("app.subprocess.run", return_value=res):
+            devices = self.api.get_network_devices()
+        self.assertEqual(len(devices), 2)
+        self.assertEqual(devices[0]["ip"], "192.168.1.1")
+        self.assertEqual(devices[0]["type"], "Dynamic")
+        self.assertEqual(devices[1]["ip"], "192.168.1.2")
+        self.assertEqual(devices[1]["type"], "Static")
+
+    def test_ping_via_ping_exe_localized_and_decimal_latency(self):
+        sample = (
+            "Respuesta desde 1.1.1.1: bytes=32 tiempo=14.5ms TTL=57\n"
+            "Resposta de 1.1.1.1: bytes=32 tempo=12,5ms TTL=57\n"
+        )
+        res = mock.Mock(stdout=sample, returncode=0)
+        with mock.patch("app.subprocess.run", return_value=res):
+            out = self.api._ping_via_ping_exe("1.1.1.1", 2)
+        self.assertTrue(out["success"])
+        self.assertEqual(out["avg_ms"], 13.5)
+
+    def test_get_stats_periodic_maintenance_on_zero_baseline(self):
+        self.api.last_global_stats = app.NetTotals(0, 0)
+        self.api._last_prune = 0
+        with mock.patch("app.get_network_totals", return_value=app.NetTotals(0, 0)), \
+             mock.patch("app._prune_usage_history") as mock_prune, \
+             mock.patch("app._wal_checkpoint") as mock_cp:
+            self.api.get_stats()
+        mock_prune.assert_called_once()
+        mock_cp.assert_called_once()
+
+    def test_get_processes_includes_connection_counts(self):
+        conns = [mock.Mock(pid=4242), mock.Mock(pid=4242), mock.Mock(pid=4242)]
+        fake_proc = mock.Mock()
+        fake_proc.name.return_value = "demo.exe"
+        fake_proc.exe.return_value = r"C:\Apps\demo.exe"
+        fake_proc.create_time.return_value = 1700000000.123
+        with mock.patch.object(self.api, "_get_connections_with_pids", return_value=conns), \
+             mock.patch.object(self.api, "_load_flowguard_rules", return_value=[]), \
+             mock.patch.object(self.api, "_get_io_rate", return_value=10.0), \
+             mock.patch("app.psutil.Process", return_value=fake_proc):
+            procs = self.api.get_processes()
+        self.assertEqual(len(procs), 1)
+        self.assertEqual(procs[0]["pid"], 4242)
+        self.assertEqual(procs[0]["connections"], 3)
+
 
 class TestBuildScript(unittest.TestCase):
     def _create_temp_build_root(self, tmp_root):

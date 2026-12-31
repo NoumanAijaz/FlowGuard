@@ -188,6 +188,8 @@ test('index.html and script.js enforce CSP and contain zero inline event attribu
 
     assert.equal(/\son[a-z]+\s*=/i.test(indexHtml), false, 'Found inline on* handler in index.html');
     assert.equal(/\son[a-z]+\s*=/i.test(script), false, 'Found inline on* handler in script.js');
+    assert.equal(/\sstyle\s*=/i.test(indexHtml), false, 'Found inline style attribute in index.html');
+    assert.equal(/\sstyle\s*=/i.test(script), false, 'Found inline style attribute in script.js');
 });
 
 test('attachStaticHandlers deduplicates listeners via bindOnce and handles mock elements', async () => {
@@ -421,4 +423,183 @@ test('firewall health banners escape HTML warnings and surface during lockdown',
     assert.equal(dashBanner.classList.contains('hidden'), true);
     assert.equal(dashBanner.innerHTML, '');
     run('if (toastTimeoutId) clearTimeout(toastTimeoutId);');
+});
+
+test('escapeSelector escapes special characters without CSS.escape', () => {
+    const run = loadScript();
+    const escaped = run("escapeSelector('C:\\\\Program Files\\\\App (1).exe')");
+    assert.ok(escaped.includes('\\ '));
+    assert.ok(escaped.includes('\\('));
+});
+
+test('showToast sets semantic dataset.type and forces errors when alerts are disabled', () => {
+    const toast = makeElement();
+    const run = loadScript({}, { toast });
+    run('prefs.notifications = false;');
+    run("showToast('Background alert', { type: 'info' })");
+    assert.equal(toast.classList.contains('show'), false);
+
+    run("showToast('Critical error', { type: 'error' })");
+    assert.equal(toast.classList.contains('show'), true);
+    assert.equal(toast.textContent, 'Critical error');
+    assert.equal(toast.dataset.type, 'error');
+
+    toast.classList.remove('show');
+    run("showToast('Settings saved', { type: 'success', force: true })");
+    assert.equal(toast.classList.contains('show'), true);
+    assert.equal(toast.textContent, 'Settings saved');
+    assert.equal(toast.dataset.type, 'success');
+    run('if (toastTimeoutId) clearTimeout(toastTimeoutId);');
+});
+
+test('updateUsageCapBar updates percentage and hides when cap is disabled', () => {
+    const card = makeElement();
+    const fill = makeElement();
+    const meta = makeElement();
+    const track = makeElement();
+    const run = loadScript({}, {
+        'usage-cap-card': card,
+        'usage-cap-bar-fill': fill,
+        'usage-cap-meta': meta,
+        'usage-cap-bar-track': track
+    });
+    run('prefs.dataCapGB = 0; updateUsageCapBar({ sent: 100, recv: 100 });');
+    assert.equal(card.classList.contains('hidden'), true);
+
+    run('prefs.dataCapGB = 1; updateUsageCapBar({ sent: 0, recv: 1.5 * 1073741824 });');
+    assert.equal(card.classList.contains('hidden'), false);
+    assert.equal(fill.style.width, '100%');
+    assert.equal(fill.classList.contains('danger'), true);
+    assert.equal(track.attrs['aria-valuenow'], '100');
+});
+
+test('toggleLockdown prompts CSP-safe confirmation modal when enabling and disables immediately', async () => {
+    const toggleCalls = [];
+    const btn = makeElement({ disabled: false });
+    const modalOverlay = makeElement({ initialClasses: ['hidden'] });
+    const modalTitle = makeElement();
+    const modalBody = makeElement();
+    const confirmBtn = makeElement();
+    const api = {
+        is_lockdown_active: async () => false,
+        toggle_lockdown: async (enable) => {
+            toggleCalls.push(enable);
+            return { success: true, lockdown: enable };
+        }
+    };
+    const run = loadScript(api, {
+        'lockdown-btn': btn,
+        'modal-overlay': modalOverlay,
+        'modal-title': modalTitle,
+        'modal-body': modalBody,
+        'confirm-lockdown-btn': confirmBtn
+    });
+    run('isAdmin = true;');
+    await run('toggleLockdown()');
+    assert.equal(toggleCalls.length, 0);
+    assert.equal(modalOverlay.classList.contains('hidden'), false);
+    assert.equal(modalTitle.textContent, 'Enable Global Lockdown');
+    assert.ok(modalBody.innerHTML.includes('data-modal-close'));
+    assert.equal(/\son[a-z]+\s*=|\sstyle\s*=/i.test(modalBody.innerHTML), false);
+
+    btn.classList.add('locked');
+    await run('toggleLockdown()');
+    assert.deepEqual(toggleCalls, [false]);
+});
+
+test('renderProcesses diffs unchanged markup and renders socket count, blocked status, and row menu', () => {
+    let userWrites = 0;
+    let userHtml = '';
+    const userList = makeElement();
+    Object.defineProperty(userList, 'innerHTML', {
+        get: () => userHtml,
+        set: (v) => { userWrites++; userHtml = v; }
+    });
+    const sysList = makeElement();
+    const run = loadScript({}, { 'user-process-list': userList, 'system-process-list': sysList });
+    run(`
+        activeProcesses = [
+            { name: 'browser.exe', path: 'C:\\\\browser.exe', pid: 42, create_time: 99.5, is_system: false, blocked: true, connections: 7 }
+        ];
+        renderProcesses();
+        renderProcesses();
+    `);
+    assert.equal(userWrites, 1);
+    assert.ok(userHtml.includes('conn-pill'));
+    assert.ok(userHtml.includes('status-blocked'));
+    assert.ok(userHtml.includes('data-row-menu'));
+    assert.ok(userHtml.includes('data-system="0"'));
+    assert.ok(userHtml.includes('data-create-time="99.5"'));
+});
+
+test('context menu disables End Task for protected system processes', async () => {
+    const endBtn = makeElement({ disabled: false });
+    const endLabel = makeElement();
+    const connBtn = makeElement();
+    const locBtn = makeElement();
+    const contextMenu = makeElement({ attrs: { 'aria-hidden': 'true' } });
+    let killed = 0;
+    const api = { kill_process: async () => { killed++; return { success: true }; } };
+    const run = loadScript(api, {
+        'context-menu': contextMenu,
+        'ctx-end-task': endBtn,
+        'ctx-end-task-label': endLabel,
+        'ctx-view-connections': connBtn,
+        'ctx-open-location': locBtn
+    });
+    run('attachStaticHandlers();');
+    run("showProcessContextMenu({ preventDefault() {}, clientX: 10, clientY: 10 }, 'C:\\\\Windows\\\\lsass.exe', '500', 'lsass.exe', 12.3, true);");
+    assert.equal(endBtn.disabled, true);
+    assert.equal(endLabel.textContent, 'Protected system process');
+
+    await endBtn.dispatch('click');
+    await endBtn.dispatch('click');
+    assert.equal(killed, 0);
+});
+
+test('refreshFirewall populates nav badge, counts, and search filter', async () => {
+    const list = makeElement();
+    const count = makeElement();
+    const pageCount = makeElement();
+    const navBadge = makeElement({ initialClasses: ['hidden'] });
+    const fwSearch = makeElement({ value: 'curl' });
+    const api = {
+        get_firewall_rules: async () => [
+            { app: 'curl.exe', name: 'FlowGuard_Block_curl.exe[0123456789abcdef]', path: 'C:\\Windows\\curl.exe' },
+            { app: 'app.exe', name: 'FlowGuard_Block_app.exe[fedcba9876543210]', path: 'C:\\Apps\\app.exe' }
+        ]
+    };
+    const run = loadScript(api, {
+        'rules-list': list,
+        'dashboard-rule-count': count,
+        'firewall-rule-count': pageCount,
+        'nav-rule-badge': navBadge,
+        'firewall-rule-search': fwSearch
+    });
+    await run('refreshFirewall()');
+    assert.equal(count.textContent, '2');
+    assert.equal(pageCount.textContent, '2');
+    assert.equal(navBadge.textContent, '2');
+    assert.equal(navBadge.classList.contains('hidden'), false);
+    assert.ok(list.innerHTML.includes('curl.exe'));
+    assert.equal(list.innerHTML.includes('app.exe'), false);
+});
+
+test('mem-mini-bar avoids inline style attributes and updates width via CSSOM', () => {
+    const bars = [{ dataset: { barPct: '100' }, style: {} }, { dataset: { barPct: '25' }, style: {} }];
+    const runningList = makeElement({
+        querySelectorAll: (sel) => (sel === '.mem-mini-bar > span[data-bar-pct]' ? bars : [])
+    });
+    const run = loadScript({}, { 'running-procs-list': runningList });
+    run(`
+        runningProcessesList = [
+            { name: 'heavy.exe', path: 'C:\\\\heavy.exe', pid: 1, memory_mb: 600, is_system: false },
+            { name: 'light.exe', path: 'C:\\\\light.exe', pid: 2, memory_mb: 150, is_system: false }
+        ];
+        renderRunningProcesses();
+    `);
+    assert.equal(runningList.innerHTML.includes('style='), false);
+    assert.ok(runningList.innerHTML.includes('data-bar-pct="100"'));
+    assert.equal(bars[0].style.width, '100%');
+    assert.equal(bars[1].style.width, '25%');
 });

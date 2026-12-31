@@ -1,8 +1,11 @@
-// Chart instance
+// Chart instances
 let trafficChart;
+let usageChart = null;
 
 // State
 let lastStats = null;
+let peakDownload = 0;
+let peakUpload = 0;
 let isAdmin = false;
 let pendingToggles = new Map();
 let lockdownStatusRequest = 0;
@@ -11,6 +14,11 @@ let isRefreshing = false;
 let refreshPending = false;
 let isUpdatingStats = false;
 let activeProcesses = [];
+let activeFirewallRules = [];
+let hasScannedOptimizer = false;
+let hasScannedNetwork = false;
+let lastUserProcessHtml = null;
+let lastSystemProcessHtml = null;
 let prefs = {
     notifications: true,
     refreshRateMs: 2000,
@@ -30,7 +38,8 @@ const DEFAULT_PREFS = Object.freeze({
 const boundListeners = new WeakMap();
 let pollIntervalId = null;
 let tempFilesCategories = [];
-let usageChart = null;
+let lastUsageHistory = null;
+let lastTodayTotals = null;
 const sortState = {}; // tableId -> { key, dir }
 const shownNewApps = new Set(); // dedup new-app toasts per session
 
@@ -46,6 +55,14 @@ function escHtml(value) {
         .replace(/>/g, '&gt;')
         .replace(/"/g, '&quot;')
         .replace(/'/g, '&#39;');
+}
+
+function escapeSelector(value) {
+    const str = String(value ?? '');
+    if (typeof CSS !== 'undefined' && typeof CSS.escape === 'function') {
+        return CSS.escape(str);
+    }
+    return str.replace(/([ #;?%&,.+*~':"!^$[\]()=>|/@\\])/g, '\\$1');
 }
 
 // External integration hooks for real-time Windows events
@@ -83,12 +100,14 @@ window.addEventListener('pywebviewready', async () => {
     attachStaticHandlers();
     attachProcessTableHandlers();
     attachSortHandlers();
+    attachNetworkPresetHandlers();
     await loadPreferences();
     setupNavigation();
     // Sync startup from registry before starting polling so prefs.refreshRateMs is correct
     await syncStartupPref();
     checkAdmin();
     checkLockdownStatus();
+    loadAppInfo();
     initChart();
     startPolling();
     updateStats();
@@ -96,6 +115,27 @@ window.addEventListener('pywebviewready', async () => {
     refreshFirewall();
     maybeShowWelcome();
 });
+
+async function loadAppInfo() {
+    try {
+        if (typeof pywebview === 'undefined' || !pywebview?.api?.get_app_info) return;
+        const info = await pywebview.api.get_app_info();
+        if (!info) return;
+        const ver = info.version || '1.1.0';
+        const aboutVer = document.getElementById('about-version');
+        if (aboutVer) aboutVer.textContent = 'v' + ver;
+        const sidebarVer = document.getElementById('sidebar-version');
+        if (sidebarVer) sidebarVer.textContent = 'v' + ver.split('.').slice(0, 2).join('.');
+        const dbPathEl = document.getElementById('about-db-path');
+        if (dbPathEl) {
+            const label = info.memory_fallback
+                ? 'In-memory fallback (disk unavailable)'
+                : (info.db_path || 'Local SQLite storage');
+            dbPathEl.textContent = label;
+            dbPathEl.title = label;
+        }
+    } catch (_) { /* optional metadata */ }
+}
 
 // The registry is the source of truth for the autostart entry
 async function syncStartupPref() {
@@ -142,10 +182,10 @@ function getChartTheme() {
         grid: chartToken('--chart-grid', 'rgba(139, 151, 182, 0.15)'),
         tick: chartToken('--chart-tick', '#919bb0'),
         font: chartToken('--font-body', '"Segoe UI", system-ui, sans-serif'),
-        upload: chartToken('--chart-upload', '#a2a5ff'),
-        uploadFill: chartToken('--chart-upload-fill', 'rgba(162, 165, 255, 0.12)'),
-        download: chartToken('--chart-download', '#57c6de'),
-        downloadFill: chartToken('--chart-download-fill', 'rgba(87, 198, 222, 0.12)')
+        upload: chartToken('--chart-upload', '#a79cfa'),
+        uploadFill: chartToken('--chart-upload-fill', 'rgba(167, 156, 250, 0.12)'),
+        download: chartToken('--chart-download', '#5ed4e5'),
+        downloadFill: chartToken('--chart-download-fill', 'rgba(94, 212, 229, 0.14)')
     };
 }
 
@@ -166,6 +206,18 @@ function applyChartTheme(chart, series) {
     chart.update('none');
 }
 
+function attachNetworkPresetHandlers() {
+    document.querySelectorAll('.chip-btn[data-ping-host]').forEach(btn => {
+        bindOnce(btn, 'click', () => {
+            const input = document.getElementById('ping-input');
+            if (input) {
+                input.value = btn.dataset.pingHost || '';
+                runPingTest();
+            }
+        }, 'click:ping-preset');
+    });
+}
+
 // Wire up delegated events once; rows carry their data in HTML-encoded
 // data attributes so process names/paths can never break the markup.
 function attachProcessTableHandlers() {
@@ -180,11 +232,34 @@ function attachProcessTableHandlers() {
             if (!row) return;
             toggleFirewall(row.dataset.name, row.dataset.path, input.checked, row.dataset.pid);
         });
+        tbody.addEventListener('click', (e) => {
+            const menuBtn = e.target.closest('button[data-row-menu]');
+            if (!menuBtn) return;
+            e.stopPropagation();
+            const row = menuBtn.closest('tr');
+            if (!row) return;
+            const rect = menuBtn.getBoundingClientRect();
+            showProcessContextMenu(
+                { preventDefault() {}, clientX: rect.left, clientY: rect.bottom + 4 },
+                row.dataset.path,
+                row.dataset.pid,
+                row.dataset.name,
+                row.dataset.createTime,
+                row.dataset.system === '1'
+            );
+        });
         tbody.addEventListener('contextmenu', (e) => {
             const row = e.target.closest('tr[data-path]');
             if (!row) return;
             if (!row.dataset.path && !row.dataset.pid) return;
-            showProcessContextMenu(e, row.dataset.path, row.dataset.pid, row.dataset.name, row.dataset.createTime);
+            showProcessContextMenu(
+                e,
+                row.dataset.path,
+                row.dataset.pid,
+                row.dataset.name,
+                row.dataset.createTime,
+                row.dataset.system === '1'
+            );
         });
     });
 
@@ -213,7 +288,14 @@ function attachProcessTableHandlers() {
             const row = e.target.closest('tr[data-path]');
             if (!row) return;
             if (!row.dataset.path && !row.dataset.pid) return;
-            showProcessContextMenu(e, row.dataset.path, row.dataset.pid, row.dataset.name, row.dataset.createTime);
+            showProcessContextMenu(
+                e,
+                row.dataset.path,
+                row.dataset.pid,
+                row.dataset.name,
+                row.dataset.createTime,
+                row.dataset.system === '1'
+            );
         });
     }
 }
@@ -243,14 +325,20 @@ function setupNavigation() {
             if (workspacePage) workspacePage.textContent = link.dataset.pageLabel || link.textContent.trim();
             if (main) main.scrollTop = 0;
 
-            if (pageId === 'network') refreshNetwork();
+            if (pageId === 'network' && !hasScannedNetwork) {
+                hasScannedNetwork = true;
+                refreshNetwork();
+            }
             if (pageId === 'firewall') refreshFirewall();
             if (pageId === 'usage') {
                 renderUsageChartFromCache();
                 refreshUsageSummary();
             }
             if (pageId === 'optimizer') {
-                scanTempFiles();
+                if (!hasScannedOptimizer) {
+                    hasScannedOptimizer = true;
+                    scanTempFiles();
+                }
                 refreshRunningProcesses();
             }
         });
@@ -317,26 +405,26 @@ function initChart() {
     trafficChart = new Chart(ctx, {
         type: 'line',
         data: {
-            labels: Array(20).fill(''),
+            labels: Array(30).fill(''),
             datasets: [
                 {
                     label: 'Upload',
-                    data: Array(20).fill(null),
+                    data: Array(30).fill(null),
                     borderColor: theme.upload,
                     backgroundColor: theme.uploadFill,
                     fill: true,
-                    tension: 0.2,
+                    tension: 0.28,
                     borderWidth: 2,
                     pointRadius: 0,
                     pointHoverRadius: 4
                 },
                 {
                     label: 'Download',
-                    data: Array(20).fill(null),
+                    data: Array(30).fill(null),
                     borderColor: theme.download,
                     backgroundColor: theme.downloadFill,
                     fill: true,
-                    tension: 0.2,
+                    tension: 0.28,
                     borderWidth: 2,
                     pointRadius: 0,
                     pointHoverRadius: 4
@@ -352,7 +440,7 @@ function initChart() {
                 x: {
                     border: { color: theme.grid },
                     grid: { display: false },
-                    ticks: { color: theme.tick, font: tickFont, maxRotation: 0, maxTicksLimit: 5 }
+                    ticks: { color: theme.tick, font: tickFont, maxRotation: 0, maxTicksLimit: 6 }
                 },
                 y: {
                     beginAtZero: true,
@@ -523,6 +611,7 @@ async function loadPreferences() {
     if (capEl) capEl.value = prefs.dataCapGB || 0;
 
     applyDisplayPrefs(false);
+    updateUsageCapBar(lastTodayTotals);
 }
 
 async function updatePreferences() {
@@ -554,17 +643,20 @@ async function updatePreferences() {
     if (capEl) capEl.value = prefs.dataCapGB;
 
     // Only call backend if startup actually changed
+    let startupFailed = false;
     if (startupChanged) {
         const prevStartup = !prefs.startup;
         try {
             const res = await pywebview.api.set_startup(prefs.startup);
             if (!res || !res.success) {
-                showToast(`Could not update startup setting: ${res ? res.error : 'backend unavailable'}`, { force: true });
+                startupFailed = true;
+                showToast(`Could not update startup setting: ${res ? res.error : 'backend unavailable'}`, { type: 'error', force: true });
                 prefs.startup = prevStartup;
                 if (startupEl) startupEl.checked = prefs.startup;
             }
         } catch (e) {
-            showToast('Could not update startup setting.', { force: true });
+            startupFailed = true;
+            showToast('Could not update startup setting.', { type: 'error', force: true });
             prefs.startup = prevStartup;
             if (startupEl) startupEl.checked = prefs.startup;
         }
@@ -587,9 +679,12 @@ async function updatePreferences() {
     }
 
     applyDisplayPrefs(themeChanged);
+    updateUsageCapBar(lastTodayTotals);
     if (rateChanged) startPolling();
 
-    showToast("Preferences saved.", { force: true });
+    if (!startupFailed) {
+        showToast("Preferences saved.", { type: 'success', force: true });
+    }
 }
 
 async function updateStats() {
@@ -603,13 +698,14 @@ async function updateStats() {
         const sampleTime = sampledAt.toLocaleTimeString();
         const lastSample = document.getElementById('dashboard-last-sample');
         if (lastSample) {
-            lastSample.textContent = 'Last sample ' + sampleTime;
+            lastSample.textContent = 'Updated ' + sampleTime;
             lastSample.dateTime = sampledAt.toISOString();
         }
         
         if (lastStats && stats && stats.timestamp > lastStats.timestamp) {
             const timeDiff = stats.timestamp - lastStats.timestamp;
-            if (timeDiff <= 0 || !isFinite(timeDiff)) {
+            // If window was suspended/hidden for >30s, reset baseline to avoid stale average spike
+            if (timeDiff <= 0 || !isFinite(timeDiff) || timeDiff > 30) {
                 lastStats = stats;
                 return;
             }
@@ -618,11 +714,19 @@ async function updateStats() {
             // Handle counter resets: negative diff -> 0 for that direction
             if (!isFinite(upSpeed) || upSpeed < 0) upSpeed = 0;
             if (!isFinite(downSpeed) || downSpeed < 0) downSpeed = 0;
+
+            if (downSpeed > peakDownload) peakDownload = downSpeed;
+            if (upSpeed > peakUpload) peakUpload = upSpeed;
             
             const upEl = document.getElementById('total-upload');
             if (upEl) upEl.textContent = formatBytes(upSpeed) + '/s';
             const downEl = document.getElementById('total-download');
             if (downEl) downEl.textContent = formatBytes(downSpeed) + '/s';
+
+            const peakDownEl = document.getElementById('peak-download');
+            if (peakDownEl) peakDownEl.textContent = 'Peak: ' + formatBytes(peakDownload) + '/s';
+            const peakUpEl = document.getElementById('peak-upload');
+            if (peakUpEl) peakUpEl.textContent = 'Peak: ' + formatBytes(peakUpload) + '/s';
             
             updateChart(upSpeed, downSpeed, sampleTime);
         }
@@ -673,7 +777,7 @@ function attachSortHandlers() {
             }
             th.closest('tr').querySelectorAll('th.sortable').forEach(h => {
                 h.classList.remove('sorted-asc', 'sorted-desc');
-                h.removeAttribute('aria-sort');
+                h.setAttribute('aria-sort', 'none');
             });
             th.classList.add(state.dir === 1 ? 'sorted-asc' : 'sorted-desc');
             th.setAttribute('aria-sort', state.dir === 1 ? 'ascending' : 'descending');
@@ -721,10 +825,21 @@ async function refreshProcesses() {
     try {
         const processes = await pywebview.api.get_processes();
         activeProcesses = Array.isArray(processes) ? processes : [];
+        const userCount = activeProcesses.filter(process => !process.is_system).length;
+        const sysCount = activeProcesses.length - userCount;
+        const totalConns = activeProcesses.reduce((sum, p) => sum + (Number(p.connections) || 1), 0);
+
         const summary = document.getElementById('summary-active');
-        if (summary) {
-            summary.textContent = activeProcesses.filter(process => !process.is_system).length.toLocaleString();
+        if (summary) summary.textContent = userCount.toLocaleString();
+        const connSub = document.getElementById('summary-connections');
+        if (connSub) {
+            connSub.textContent = `${totalConns.toLocaleString()} open socket${totalConns === 1 ? '' : 's'}`;
         }
+        const userPill = document.getElementById('user-process-count');
+        if (userPill) userPill.textContent = userCount.toLocaleString();
+        const sysPill = document.getElementById('system-process-count');
+        if (sysPill) sysPill.textContent = sysCount.toLocaleString();
+
         renderProcesses();
     } catch (e) {
         console.error("Failed to refresh processes", e);
@@ -763,20 +878,20 @@ function renderProcesses() {
     sortProcessList(systemProcs, 'system-process-list');
 
     const focus = document.activeElement;
-    const focusedPid = focus?.matches('input[data-fw-toggle]') ? focus.closest('tr')?.dataset.pid : null;
+    const focusedPid = focus?.matches?.('input[data-fw-toggle]') ? focus.closest('tr')?.dataset.pid : null;
 
     const buildHtml = (procs) => {
         let html = '';
         procs.forEach(p => {
             const key = getProcessKey(p);
             const pending = pendingToggles.has(key);
-            const blocked = pending ? pendingToggles.get(key) : p.blocked;
+            const blocked = pending ? pendingToggles.get(key) : !!p.blocked;
 
             if (p.is_new) {
                 const toastKey = `${p.name}::${p.path || ''}`;
                 if (!shownNewApps.has(toastKey)) {
                     shownNewApps.add(toastKey);
-                    showToast(`New App Detected: ${p.name}`);
+                    showToast(`New app detected: ${p.name}`, { type: 'info' });
                 }
             }
 
@@ -785,19 +900,30 @@ function renderProcesses() {
             const ioRate = p.io_bps !== undefined ? p.io_bps : (p.net_bps || 0);
             const traffic = formatBytes(ioRate) + '/s';
             const trafficActive = ioRate > 0;
+            const conns = Number(p.connections) || 0;
+            const connBadge = conns > 0
+                ? `<span class="conn-pill" title="${escHtml(conns)} open socket${conns === 1 ? '' : 's'}">${escHtml(conns)}</span>`
+                : '';
+            const statusHtml = blocked
+                ? '<span class="status-blocked">Blocked</span>'
+                : '<span class="status-active">Active</span>';
+            const isSys = p.is_system ? '1' : '0';
 
             html += `
-                <tr data-name="${escHtml(p.name)}" data-path="${escHtml(rawPath)}" data-pid="${escHtml(p.pid)}" data-create-time="${escHtml(p.create_time ?? '')}">
+                <tr data-name="${escHtml(p.name)}" data-path="${escHtml(rawPath)}" data-pid="${escHtml(p.pid)}" data-create-time="${escHtml(p.create_time ?? '')}" data-system="${isSys}">
                     <td>
                         <div class="app-info">
                             <div>
-                                <span class="app-name">${escHtml(p.name)}</span>
+                                <div class="app-name-row">
+                                    <span class="app-name">${escHtml(p.name)}</span>
+                                    ${connBadge}
+                                </div>
                                 <span class="app-path" title="${escHtml(rawPath)}">${pathDisplay}</span>
                             </div>
                         </div>
                     </td>
                     <td><span class="data-mono">${escHtml(p.pid)}</span></td>
-                    <td><span class="status-active">Active</span></td>
+                    <td>${statusHtml}</td>
                     <td><span class="rate-value${trafficActive ? ' has-traffic' : ''}">${escHtml(traffic)}</span></td>
                     <td>
                         <label class="switch" aria-label="Block ${escHtml(p.name)}">
@@ -805,32 +931,51 @@ function renderProcesses() {
                             <span class="slider"></span>
                         </label>
                     </td>
+                    <td>
+                        <button type="button" class="btn-row-menu" data-row-menu aria-label="Actions for ${escHtml(p.name)}" title="Process actions">
+                            <i class="fas fa-ellipsis-vertical" aria-hidden="true"></i>
+                        </button>
+                    </td>
                 </tr>
             `;
         });
         return html;
     };
 
-    userList.innerHTML = buildHtml(userProcs) || '<tr><td colspan="5" class="loading-cell">' +
+    const nextUserHtml = buildHtml(userProcs) || '<tr><td colspan="6" class="loading-cell">' +
         (query ? 'No applications match this search.' : 'No user applications have open connections.') + '</td></tr>';
-    systemList.innerHTML = buildHtml(systemProcs) || '<tr><td colspan="5" class="loading-cell">' +
+    const nextSysHtml = buildHtml(systemProcs) || '<tr><td colspan="6" class="loading-cell">' +
         (query ? 'No system processes match this search.' : 'No system processes have open connections.') + '</td></tr>';
 
-    if (focusedPid && typeof CSS !== 'undefined' && typeof CSS.escape === 'function') {
-        const selector = `tr[data-pid="${CSS.escape(focusedPid)}"] input[data-fw-toggle]:not([disabled])`;
+    if (nextUserHtml !== lastUserProcessHtml) {
+        userList.innerHTML = nextUserHtml;
+        lastUserProcessHtml = nextUserHtml;
+    }
+    if (nextSysHtml !== lastSystemProcessHtml) {
+        systemList.innerHTML = nextSysHtml;
+        lastSystemProcessHtml = nextSysHtml;
+    }
+
+    if (focusedPid) {
+        const selector = `tr[data-pid="${escapeSelector(focusedPid)}"] input[data-fw-toggle]:not([disabled])`;
         document.querySelector(selector)?.focus?.({ preventScroll: true });
     }
 }
 
 async function refreshNetwork() {
     const list = document.getElementById('network-list');
+    const scanBtn = document.getElementById('btn-network-scan');
+    const countEl = document.getElementById('network-device-count');
     if (!list) return;
-    list.innerHTML = '<tr><td colspan="3" class="loading-cell">Scanning network...</td></tr>';
+    if (scanBtn) scanBtn.disabled = true;
+    list.innerHTML = '<tr><td colspan="3" class="loading-cell"><i class="fas fa-spinner fa-spin" aria-hidden="true"></i> Scanning local network…</td></tr>';
     
     try {
         const devices = await pywebview.api.get_network_devices();
+        const entries = Array.isArray(devices) ? devices : [];
+        if (countEl) countEl.textContent = entries.length.toLocaleString();
         let html = '';
-        (devices || []).forEach(d => {
+        entries.forEach(d => {
             html += `
                 <tr>
                     <td><strong class="data-mono">${escHtml(d.ip)}</strong></td>
@@ -839,9 +984,12 @@ async function refreshNetwork() {
                 </tr>
             `;
         });
-        list.innerHTML = html || '<tr><td colspan="3" class="loading-cell">No devices found.</td></tr>';
+        list.innerHTML = html || '<tr><td colspan="3" class="loading-cell">No local devices found.</td></tr>';
     } catch (e) {
+        if (countEl) countEl.textContent = '0';
         list.innerHTML = '<tr><td colspan="3" class="loading-cell text-danger">Failed to scan network.</td></tr>';
+    } finally {
+        if (scanBtn) scanBtn.disabled = false;
     }
 }
 
@@ -882,36 +1030,63 @@ async function checkFirewallHealth() {
     }
 }
 
+function renderFirewallRules() {
+    const list = document.getElementById('rules-list');
+    if (!list) return;
+    const searchInput = document.getElementById('firewall-rule-search');
+    const query = searchInput ? (searchInput.value || '').toLowerCase().trim() : '';
+
+    const entries = (activeFirewallRules || []).filter(r => {
+        if (!query) return true;
+        return (r.app || '').toLowerCase().includes(query)
+            || (r.name || '').toLowerCase().includes(query)
+            || (r.path || '').toLowerCase().includes(query);
+    });
+
+    let html = '';
+    entries.forEach(r => {
+        const cleanPath = (r.path && r.path !== 'N/A') ? r.path : '';
+        const appTitle = r.app || r.name;
+        html += `
+            <tr data-name="${escHtml(appTitle)}" data-path="${escHtml(cleanPath)}" data-rule="${escHtml(r.name)}">
+                <td>
+                    <span class="app-name">${escHtml(appTitle)}</span>
+                    <span class="app-path" title="${escHtml(r.name)}">${escHtml(r.name)}</span>
+                </td>
+                <td><span class="app-path" title="${escHtml(r.path)}">${escHtml(r.path)}</span></td>
+                <td><span class="rule-status"><i class="fas fa-ban" aria-hidden="true"></i> Blocked</span></td>
+                <td>
+                    <button type="button" class="btn btn-secondary btn-compact" data-remove-rule aria-label="Remove rule ${escHtml(r.name)}">
+                        Remove
+                    </button>
+                </td>
+            </tr>
+        `;
+    });
+    list.innerHTML = html || `<tr><td colspan="4" class="loading-cell">${query ? 'No firewall rules match this filter.' : 'No custom FlowGuard rules active.'}</td></tr>`;
+}
+
 async function refreshFirewall() {
     checkFirewallHealth();
     const list = document.getElementById('rules-list');
     const count = document.getElementById('dashboard-rule-count');
-    if (!list && !count) return;
+    const pageCount = document.getElementById('firewall-rule-count');
+    const navBadge = document.getElementById('nav-rule-badge');
+    if (!list && !count && !pageCount && !navBadge) return;
     const request = ++firewallRefreshRequest;
     
     try {
         const rules = await pywebview.api.get_firewall_rules();
         if (request !== firewallRefreshRequest) return;
-        const entries = Array.isArray(rules) ? rules : [];
-        if (count) count.textContent = entries.length.toLocaleString();
-        if (!list) return;
-        let html = '';
-        entries.forEach(r => {
-            const cleanPath = (r.path && r.path !== 'N/A') ? r.path : '';
-            html += `
-                <tr data-name="${escHtml(r.app)}" data-path="${escHtml(cleanPath)}" data-rule="${escHtml(r.name)}">
-                    <td><strong>${escHtml(r.name)}</strong></td>
-                    <td><span class="app-path" title="${escHtml(r.path)}">${escHtml(r.path)}</span></td>
-                    <td><span class="rule-status"><i class="fas fa-ban" aria-hidden="true"></i> Blocked</span></td>
-                    <td>
-                        <button type="button" class="btn btn-secondary btn-compact" data-remove-rule aria-label="Remove rule ${escHtml(r.name)}">
-                            Remove
-                        </button>
-                    </td>
-                </tr>
-            `;
-        });
-        list.innerHTML = html || '<tr><td colspan="4" class="loading-cell">No custom rules found.</td></tr>';
+        activeFirewallRules = Array.isArray(rules) ? rules : [];
+        const total = activeFirewallRules.length;
+        if (count) count.textContent = total.toLocaleString();
+        if (pageCount) pageCount.textContent = total.toLocaleString();
+        if (navBadge) {
+            navBadge.textContent = total.toLocaleString();
+            navBadge.classList.toggle('hidden', total === 0);
+        }
+        renderFirewallRules();
     } catch (e) {
         if (request !== firewallRefreshRequest) return;
         if (count) count.textContent = '—';
@@ -919,15 +1094,15 @@ async function refreshFirewall() {
     }
 }
 
-let lastUsageHistory = null;
-
 async function refreshUsageSummary() {
     try {
         const totals = await pywebview.api.get_period_totals();
         if (totals) {
+            lastTodayTotals = totals.today;
             setUsageFigure('totals-today', totals.today);
             setUsageFigure('totals-week', totals.week);
             setUsageFigure('totals-month', totals.month);
+            updateUsageCapBar(totals.today);
             checkDataCap(totals.today);
         }
     } catch (e) {
@@ -945,6 +1120,31 @@ async function refreshUsageSummary() {
     } catch (e) {
         console.error("Failed to load usage history", e);
     }
+}
+
+function updateUsageCapBar(todayTotals) {
+    const card = document.getElementById('usage-cap-card');
+    if (!card) return;
+    const capGB = Number(prefs.dataCapGB) || 0;
+    if (!capGB) {
+        card.classList.add('hidden');
+        return;
+    }
+    card.classList.remove('hidden');
+    const usedBytes = todayTotals ? ((todayTotals.sent || 0) + (todayTotals.recv || 0)) : 0;
+    const usedGB = usedBytes / 1073741824;
+    const pct = Math.min(100, Math.round((usedGB / capGB) * 100));
+
+    const meta = document.getElementById('usage-cap-meta');
+    if (meta) meta.textContent = `${usedGB.toFixed(2)} GB / ${capGB} GB (${pct}%)`;
+    const fill = document.getElementById('usage-cap-bar-fill');
+    if (fill) {
+        fill.style.width = pct + '%';
+        fill.classList.toggle('danger', pct >= 90);
+        fill.classList.toggle('warn', pct >= 75 && pct < 90);
+    }
+    const track = document.getElementById('usage-cap-bar-track');
+    if (track) track.setAttribute('aria-valuenow', String(pct));
 }
 
 function setUsageFigure(prefix, totals) {
@@ -1074,9 +1274,9 @@ function checkDataCap(todayTotals) {
     } catch (e) { /* localStorage unavailable */ }
 
     if (stage === 'reached') {
-        showToast(`Data cap reached (${usedGB.toFixed(2)} / ${capGB} GB today)!`, { force: true });
+        showToast(`Data cap reached (${usedGB.toFixed(2)} / ${capGB} GB today).`, { type: 'warning' });
     } else {
-        showToast(`Warning: at ${Math.round((usedGB / capGB) * 100)}% of your daily data cap.`, { force: true });
+        showToast(`Warning: at ${Math.round((usedGB / capGB) * 100)}% of your daily data cap.`, { type: 'warning' });
     }
 }
 
@@ -1084,17 +1284,17 @@ async function exportUsageCsv() {
     try {
         const res = await pywebview.api.export_usage_csv();
         if (!res) {
-            showToast('Failed to export CSV.', { force: true });
+            showToast('Failed to export CSV.', { type: 'error', force: true });
             return;
         }
         if (res.canceled) return;
         if (res.success) {
-            showToast(`Exported ${res.rows} rows to ${res.path}`, { force: true });
+            showToast(`Exported ${res.rows} rows to ${res.path}`, { type: 'success', force: true });
         } else {
-            showToast(`Export failed: ${res.error}`, { force: true });
+            showToast(`Export failed: ${res.error}`, { type: 'error', force: true });
         }
     } catch (e) {
-        showToast('Failed to export CSV.', { force: true });
+        showToast('Failed to export CSV.', { type: 'error', force: true });
     }
 }
 
@@ -1108,7 +1308,7 @@ async function runSpeedTest() {
     btn.disabled = true;
     btn.innerHTML = '<i class="fas fa-spinner fa-spin" aria-hidden="true"></i> Testing…';
     resultEl.className = 'tool-result';
-    resultEl.textContent = 'Measuring...';
+    resultEl.textContent = 'Measuring…';
     
     try {
         const res = await pywebview.api.speed_test();
@@ -1117,16 +1317,16 @@ async function runSpeedTest() {
             const mb = escHtml(String(res.mb));
             const secs = escHtml(String(res.seconds));
             resultEl.innerHTML = `${mbps} Mbps<small>${mb} MB in ${secs}s</small>`;
-            showToast(`Download speed: ${res.mbps} Mbps`, { force: true });
+            showToast(`Download speed: ${res.mbps} Mbps`, { type: 'success', force: true });
         } else {
             resultEl.className = 'tool-result err';
             resultEl.textContent = res.error || 'Speed test failed.';
-            showToast(`Speed test failed: ${res.error || 'Server unreachable'}`, { force: true });
+            showToast(`Speed test failed: ${res.error || 'Server unreachable'}`, { type: 'error', force: true });
         }
     } catch (e) {
         resultEl.className = 'tool-result err';
         resultEl.textContent = 'Speed test failed.';
-        showToast('Speed test failed.', { force: true });
+        showToast('Speed test failed.', { type: 'error', force: true });
     } finally {
         btn.disabled = false;
         btn.innerHTML = originalLabel;
@@ -1141,7 +1341,7 @@ async function runPingTest() {
     const host = (input.value || '').trim();
     
     if (!host) {
-        showToast('Enter a hostname or IP to ping.', { force: true });
+        showToast('Enter a hostname or IP to ping.', { type: 'warning', force: true });
         return;
     }
     
@@ -1149,7 +1349,7 @@ async function runPingTest() {
     btn.disabled = true;
     btn.innerHTML = '<i class="fas fa-spinner fa-spin" aria-hidden="true"></i> Pinging…';
     resultEl.className = 'tool-result';
-    resultEl.textContent = 'Pinging...';
+    resultEl.textContent = 'Pinging…';
     
     try {
         const res = await pywebview.api.ping_host(host, 4);
@@ -1162,55 +1362,85 @@ async function runPingTest() {
         } else {
             resultEl.className = 'tool-result err';
             resultEl.textContent = res.error || 'Ping failed.';
-            showToast(`Ping failed: ${res.error || 'Host unreachable'}`, { force: true });
+            showToast(`Ping failed: ${res.error || 'Host unreachable'}`, { type: 'error', force: true });
         }
     } catch (e) {
         resultEl.className = 'tool-result err';
         resultEl.textContent = 'Ping failed.';
-        showToast('Ping failed.', { force: true });
+        showToast('Ping failed.', { type: 'error', force: true });
     } finally {
         btn.disabled = false;
         btn.innerHTML = originalLabel;
     }
 }
 
+async function executeLockdownToggle(enable) {
+    const btn = document.getElementById('lockdown-btn');
+    if (!btn || btn.disabled) return;
+    btn.disabled = true;
+    lockdownStatusRequest++;
+    
+    try {
+        const result = await pywebview.api.toggle_lockdown(enable);
+        if (result && Array.isArray(result.warnings)) {
+            renderFirewallWarnings(result.warnings);
+        }
+        if (result && result.success) {
+            updateLockdownUI(result.lockdown);
+            showToast(
+                result.lockdown ? 'Global lockdown enabled — all network traffic blocked.' : 'Global lockdown disabled.',
+                { type: result.lockdown ? 'warning' : 'success', force: true }
+            );
+            if (Array.isArray(result.warnings) && result.warnings.length > 0) {
+                showToast(`Firewall warning: ${result.warnings[0]}`, { type: 'warning', force: true });
+            } else if (!Array.isArray(result.warnings)) {
+                checkFirewallHealth();
+            }
+        } else {
+            showToast(`Error: ${result ? result.error : 'Unknown error'}`, { type: 'error', force: true });
+            if (result && Array.isArray(result.warnings) && result.warnings.length > 0) {
+                showToast(`Firewall warning: ${result.warnings[0]}`, { type: 'warning', force: true });
+            }
+        }
+    } catch (e) {
+        showToast('Failed to toggle lockdown mode.', { type: 'error', force: true });
+    } finally {
+        await checkLockdownStatus();
+        btn.disabled = false;
+    }
+}
+
 async function toggleLockdown() {
     if (!isAdmin) {
-        showToast("Administrator privileges required for Lockdown mode.", { force: true });
+        showToast('Administrator privileges required for Lockdown mode.', { type: 'warning', force: true });
         return;
     }
 
     const btn = document.getElementById('lockdown-btn');
     if (!btn || btn.disabled) return;
     const isLocked = btn.classList.contains('locked');
-    btn.disabled = true;
-    lockdownStatusRequest++;
-    
-    try {
-        const result = await pywebview.api.toggle_lockdown(!isLocked);
-        if (result && Array.isArray(result.warnings)) {
-            renderFirewallWarnings(result.warnings);
-        }
-        if (result && result.success) {
-            updateLockdownUI(result.lockdown);
-            showToast(result.lockdown ? "GLOBAL LOCKDOWN ENABLED" : "Lockdown disabled.", { force: true });
-            if (Array.isArray(result.warnings) && result.warnings.length > 0) {
-                showToast(`Firewall warning: ${result.warnings[0]}`, { force: true });
-            } else if (!Array.isArray(result.warnings)) {
-                checkFirewallHealth();
-            }
-        } else {
-            showToast(`Error: ${result ? result.error : 'Unknown error'}`, { force: true });
-            if (result && Array.isArray(result.warnings) && result.warnings.length > 0) {
-                showToast(`Firewall warning: ${result.warnings[0]}`, { force: true });
-            }
-        }
-    } catch (e) {
-        showToast("Failed to toggle lockdown mode.", { force: true });
-    } finally {
-        await checkLockdownStatus();
-        btn.disabled = false;
+
+    if (!isLocked && modalOverlay) {
+        showModal('Enable Global Lockdown', `
+            <p class="modal-copy">
+                Enabling global lockdown will immediately block <strong>all inbound and outbound network traffic</strong> on this PC using Windows Defender Firewall rules.
+            </p>
+            <p class="modal-copy">
+                You can disable lockdown anytime from the sidebar, or recover via CLI with <code class="inline-code">FlowGuard.exe --reset-lockdown</code>.
+            </p>
+            <div class="modal-actions">
+                <button type="button" class="btn btn-secondary" data-modal-close>Cancel</button>
+                <button type="button" class="btn btn-danger" id="confirm-lockdown-btn">Enable lockdown</button>
+            </div>
+        `);
+        document.getElementById('confirm-lockdown-btn')?.addEventListener('click', () => {
+            hideModal();
+            executeLockdownToggle(true);
+        });
+        return;
     }
+
+    await executeLockdownToggle(!isLocked);
 }
 
 async function checkLockdownStatus() {
@@ -1242,14 +1472,14 @@ function updateLockdownUI(isLocked) {
         btn.setAttribute('aria-pressed', 'true');
     } else {
         btn.classList.remove('locked');
-        btn.innerHTML = '<i class="fas fa-hand-paper" aria-hidden="true"></i> <span>Enable lockdown</span>';
+        btn.innerHTML = '<i class="fas fa-lock" aria-hidden="true"></i> <span>Enable lockdown</span>';
         btn.setAttribute('aria-pressed', 'false');
     }
 }
 
 async function toggleFirewall(name, path, block, pid, ruleName) {
     if (!isAdmin) {
-        showToast("Administrator privileges required for firewall control.", { force: true });
+        showToast('Administrator privileges required for firewall control.', { type: 'warning', force: true });
         refreshProcesses();
         return;
     }
@@ -1262,16 +1492,17 @@ async function toggleFirewall(name, path, block, pid, ruleName) {
     try {
         const result = await pywebview.api.toggle_firewall(name, path, block, ruleName);
         if (result.success) {
-            showToast(`${name} has been ${block ? 'blocked' : 'unblocked'}.`, { force: true });
+            showToast(`${name} has been ${block ? 'blocked' : 'unblocked'}.`, { type: 'success', force: true });
         } else {
-            showToast(`Error: ${result.error}`, { force: true });
+            showToast(`Error: ${result.error}`, { type: 'error', force: true });
         }
     } catch (e) {
-        showToast(`Failed to communicate with backend.`, { force: true });
+        showToast('Failed to communicate with backend.', { type: 'error', force: true });
     } finally {
         pendingToggles.delete(key);
         renderProcesses();
         refreshProcesses();
+        refreshFirewall();
     }
 }
 
@@ -1292,7 +1523,9 @@ function debounce(fn, delay) {
 }
 
 function showToast(message, options = {}) {
-    const force = Boolean(options && options.force);
+    const opts = options || {};
+    const type = opts.type || 'info';
+    const force = Boolean(opts.force) || type === 'error';
     if (!force && !prefs.notifications) return;
     // Queue management: if a toast is visible, queue next
     const toast = document.getElementById('toast');
@@ -1302,17 +1535,18 @@ function showToast(message, options = {}) {
         // text. Replacing it AND queuing would show the message twice and
         // reorder rapid sequences when the queue drains.
         if (toastQueue.length > 5) toastQueue.shift();
-        toastQueue.push(message);
+        toastQueue.push({ message, type });
         if (!toastTimeoutId) toastTimeoutId = setTimeout(processToastQueue, 3000);
         return;
     }
     toast.textContent = message;
+    if (toast.dataset) toast.dataset.type = type;
     toast.classList.add('show');
     if (typeof toast.setAttribute === 'function') {
         toast.setAttribute('aria-live', 'polite');
     }
     if (toastTimeoutId) clearTimeout(toastTimeoutId);
-    toastTimeoutId = setTimeout(processToastQueue, 3000);
+    toastTimeoutId = setTimeout(processToastQueue, 3200);
 }
 
 function processToastQueue() {
@@ -1320,9 +1554,10 @@ function processToastQueue() {
     if (!toast) return;
     if (toastQueue.length > 0) {
         const next = toastQueue.shift();
-        toast.textContent = next;
+        toast.textContent = next.message;
+        if (toast.dataset) toast.dataset.type = next.type || 'info';
         toast.classList.add('show');
-        toastTimeoutId = setTimeout(processToastQueue, 3000);
+        toastTimeoutId = setTimeout(processToastQueue, 3200);
     } else {
         toast.classList.remove('show');
         toastTimeoutId = null;
@@ -1418,6 +1653,7 @@ function renderTempFiles() {
         };
         const icon = Object.hasOwn(iconMap, cat.id) ? iconMap[cat.id] : 'fa-file-alt';
         const fileCount = Number(cat.file_count || 0).toLocaleString();
+        const partialNote = cat.truncated ? ' · partial scan' : '';
 
         html += `
             <div class="cleaner-item ${cat.checked ? 'selected' : ''}" data-cat="${escHtml(cat.id)}" title="${escHtml(cat.name)} — click to toggle">
@@ -1428,7 +1664,7 @@ function renderTempFiles() {
                     </label>
                     <div class="cleaner-item-info">
                         <span class="cleaner-item-name"><i class="${escHtml(iconBrand(cat.id))} ${escHtml(icon)} cleaner-item-icon" aria-hidden="true"></i>${escHtml(cat.name)}</span>
-                        <span class="cleaner-item-details">${escHtml(fileCount)} files found</span>
+                        <span class="cleaner-item-details">${escHtml(fileCount)} files found${partialNote}</span>
                     </div>
                 </div>
                 <span class="cleaner-item-size">${escHtml(formatBytes(cat.size_bytes))}</span>
@@ -1511,22 +1747,22 @@ async function cleanTempFiles() {
     isCleaning = true;
     btnClean.disabled = true;
     setScanButtonsEnabled(false);
-    btnClean.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Cleaning...';
+    btnClean.innerHTML = '<i class="fas fa-spinner fa-spin" aria-hidden="true"></i> Cleaning…';
     setCleanerProgress(true, 'Cleaning selected files…');
 
     try {
         const result = await pywebview.api.clean_temp_files(selectedIds);
         if (result.success || result.partial_success) {
-            showToast(`Freed ${formatBytes(result.freed_bytes)}! Cleaned ${result.deleted_files} files.`, { force: true });
+            showToast(`Freed ${formatBytes(result.freed_bytes)} across ${result.deleted_files} files.`, { type: 'success', force: true });
             if (result.errors && result.errors.length) {
-                showToast(`Some files could not be deleted: ${result.errors[0]}`, { force: true });
+                showToast(`Some files could not be deleted: ${result.errors[0]}`, { type: 'warning', force: true });
             }
             await scanTempFiles();
         } else {
-            showToast(result.errors && result.errors.length ? `Cleanup failed: ${result.errors[0]}` : 'Failed to clean files.', { force: true });
+            showToast(result.errors && result.errors.length ? `Cleanup failed: ${result.errors[0]}` : 'Failed to clean files.', { type: 'error', force: true });
         }
     } catch (e) {
-        showToast('Error communicating with optimizer backend.', { force: true });
+        showToast('Error communicating with optimizer backend.', { type: 'error', force: true });
     } finally {
         isCleaning = false;
         setCleanerProgress(false);
@@ -1546,9 +1782,9 @@ async function refreshRunningProcesses() {
     const originalBtn = btn ? btn.innerHTML : '';
     if (btn) {
         btn.disabled = true;
-        btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Refreshing…';
+        btn.innerHTML = '<i class="fas fa-spinner fa-spin" aria-hidden="true"></i> Refreshing…';
     }
-    list.innerHTML = '<tr><td colspan="4" class="loading-cell"><i class="fas fa-spinner fa-spin"></i> Fetching active memory map...</td></tr>';
+    list.innerHTML = '<tr><td colspan="4" class="loading-cell"><i class="fas fa-spinner fa-spin" aria-hidden="true"></i> Fetching active memory map…</td></tr>';
 
     try {
         runningProcessesList = await pywebview.api.get_running_processes();
@@ -1580,6 +1816,7 @@ function renderRunningProcesses() {
 
     // Summary line: top consumer + total footprint.
     const summaryEl = document.getElementById('mem-summary');
+    const maxMem = Math.max(1, ...((runningProcessesList || []).map(p => Number(p.memory_mb) || 0)));
     if (summaryEl) {
         if ((runningProcessesList || []).length) {
             const top = (runningProcessesList || [])[0];
@@ -1597,12 +1834,14 @@ function renderRunningProcesses() {
 
     let html = '';
     filtered.forEach(p => {
+        const memVal = Number(p.memory_mb) || 0;
         let ramClass = 'low';
-        if ((p.memory_mb || 0) > 500) {
+        if (memVal > 500) {
             ramClass = 'high';
-        } else if ((p.memory_mb || 0) > 150) {
+        } else if (memVal > 150) {
             ramClass = 'medium';
         }
+        const barPct = Math.max(3, Math.min(100, Math.round((memVal / maxMem) * 100)));
 
         const isSystemProcess = !!p.is_system;
         const rawPath = p.path || '';
@@ -1610,17 +1849,22 @@ function renderRunningProcesses() {
         const titlePath = escHtml(rawPath || 'N/A');
 
         html += `
-            <tr data-name="${escHtml(p.name)}" data-path="${escHtml(rawPath)}" data-pid="${escHtml(p.pid)}" data-create-time="${escHtml(p.create_time ?? '')}">
+            <tr data-name="${escHtml(p.name)}" data-path="${escHtml(rawPath)}" data-pid="${escHtml(p.pid)}" data-create-time="${escHtml(p.create_time ?? '')}" data-system="${isSystemProcess ? '1' : '0'}">
                 <td>
                     <div class="app-info">
                         <div>
-                            <span class="app-name">${escHtml(p.name)} ${isSystemProcess ? '<i class="fas fa-lock process-protected-icon" title="Protected system process"></i>' : ''}</span>
+                            <span class="app-name">${escHtml(p.name)} ${isSystemProcess ? '<i class="fas fa-lock process-protected-icon" aria-hidden="true" title="Protected system process"></i>' : ''}</span>
                             <span class="app-path" title="${titlePath}">${displayPath}</span>
                         </div>
                     </div>
                 </td>
                 <td><span class="data-mono">${escHtml(p.pid)}</span></td>
-                <td><span class="memory-badge ${escHtml(ramClass)}">${escHtml(p.memory_mb)} MB</span></td>
+                <td>
+                    <div class="mem-cell">
+                        <span class="memory-badge ${escHtml(ramClass)}">${escHtml(p.memory_mb)} MB</span>
+                        <div class="mem-mini-bar ${escHtml(ramClass)}" aria-hidden="true"><span data-bar-pct="${barPct}"></span></div>
+                    </div>
+                </td>
                 <td class="mem-row-action">
                     <button type="button" class="btn-end-task" data-end-task="${escHtml(p.pid)}" ${isSystemProcess ? 'disabled' : ''} title="${isSystemProcess ? 'Protected system process' : `End ${escHtml(p.name)} (PID ${escHtml(p.pid)})`}" aria-label="${isSystemProcess ? `Protected system process ${escHtml(p.name)}` : `End task ${escHtml(p.name)}`}"><i class="fas fa-times" aria-hidden="true"></i></button>
                 </td>
@@ -1629,6 +1873,11 @@ function renderRunningProcesses() {
     });
 
     list.innerHTML = html;
+    if (typeof list.querySelectorAll === 'function') {
+        list.querySelectorAll('.mem-mini-bar > span[data-bar-pct]').forEach(bar => {
+            if (bar.style) bar.style.width = bar.dataset.barPct + '%';
+        });
+    }
 }
 
 async function confirmEndTask(pid, rowName = null, rowCreateTime = null) {
@@ -1637,7 +1886,7 @@ async function confirmEndTask(pid, rowName = null, rowCreateTime = null) {
     const displayName = expectedName || `PID ${pid}`;
     const isSys = proc ? !!proc.is_system : false;
     if (isSys) {
-        showToast(`'${displayName}' is a protected system process.`, { force: true });
+        showToast(`'${displayName}' is a protected system process.`, { type: 'warning', force: true });
         return;
     }
     const rawCt = (proc && proc.create_time !== undefined && proc.create_time !== null && proc.create_time !== '')
@@ -1659,11 +1908,11 @@ async function confirmEndTask(pid, rowName = null, rowCreateTime = null) {
         hideModal();
         try {
             const res = await pywebview.api.kill_process(pid, expectedName, expectedCreateTime);
-            showToast(res.success ? 'Process ended.' : `Error: ${res.error}`, { force: true });
+            showToast(res.success ? 'Process ended.' : `Error: ${res.error}`, { type: res.success ? 'success' : 'error', force: true });
             refreshRunningProcesses();
             refreshProcesses();
         } catch (err) {
-            showToast('Failed to end process.', { force: true });
+            showToast('Failed to end process.', { type: 'error', force: true });
         }
     });
 }
@@ -1673,12 +1922,13 @@ let activeContextPath = null;
 let activeContextPid = null;
 let activeContextName = null;
 let activeContextCreateTime = null;
+let activeContextSystem = false;
 let endTaskArmed = false;
 let endTaskArmTimer = null;
 let contextMenuOpener = null;
 const contextMenu = document.getElementById('context-menu');
 
-function showProcessContextMenu(e, path, pid, name, createTime) {
+function showProcessContextMenu(e, path, pid, name, createTime, isSystem = false) {
     if (!contextMenu || (!path && !pid)) return;
     e.preventDefault();
     if (contextMenu.getAttribute('aria-hidden') === 'true') {
@@ -1697,13 +1947,17 @@ function showProcessContextMenu(e, path, pid, name, createTime) {
         : fallbackProc?.create_time;
     const parsedCt = (rawCt !== undefined && rawCt !== null && rawCt !== '') ? Number(rawCt) : NaN;
     activeContextCreateTime = Number.isFinite(parsedCt) ? parsedCt : null;
+    activeContextSystem = Boolean(isSystem || fallbackProc?.is_system);
 
     endTaskArmed = false;
     if (endTaskArmTimer) clearTimeout(endTaskArmTimer);
     const endLabel = document.getElementById('ctx-end-task-label');
-    if (endLabel) endLabel.textContent = 'End Task';
+    if (endLabel) endLabel.textContent = activeContextSystem ? 'Protected system process' : 'End task';
     const endItem = document.getElementById('ctx-end-task');
-    if (endItem) endItem.style.display = activeContextPid ? 'flex' : 'none';
+    if (endItem) {
+        endItem.style.display = activeContextPid ? 'flex' : 'none';
+        endItem.disabled = activeContextSystem;
+    }
     const connItem = document.getElementById('ctx-view-connections');
     if (connItem) connItem.style.display = activeContextPid ? 'flex' : 'none';
     const locItem = document.getElementById('ctx-open-location');
@@ -1715,21 +1969,21 @@ function showProcessContextMenu(e, path, pid, name, createTime) {
     let y = e.clientY;
     
     // Use viewport size, account for scroll
-    const menuW = contextMenu.offsetWidth || 180;
+    const menuW = contextMenu.offsetWidth || 204;
     const menuH = contextMenu.offsetHeight || 120;
     if (x + menuW > window.innerWidth) {
-        x = window.innerWidth - menuW - 5;
+        x = window.innerWidth - menuW - 8;
     }
     if (y + menuH > window.innerHeight) {
-        y = window.innerHeight - menuH - 5;
+        y = window.innerHeight - menuH - 8;
     }
-    if (x < 0) x = 5;
-    if (y < 0) y = 5;
+    if (x < 6) x = 6;
+    if (y < 6) y = 6;
     
     contextMenu.style.left = x + 'px';
     contextMenu.style.top = y + 'px';
     contextMenu.setAttribute('aria-hidden', 'false');
-    contextMenu.querySelector('[role="menuitem"]:not([style*="display: none"])')?.focus?.();
+    contextMenu.querySelector('[role="menuitem"]:not([disabled]):not([style*="display: none"])')?.focus?.();
 }
 
 function hideContextMenu(restoreFocus = false) {
@@ -1740,10 +1994,11 @@ function hideContextMenu(restoreFocus = false) {
         activeContextPid = null;
         activeContextName = null;
         activeContextCreateTime = null;
+        activeContextSystem = false;
         endTaskArmed = false;
         if (endTaskArmTimer) clearTimeout(endTaskArmTimer);
         const endLabel = document.getElementById('ctx-end-task-label');
-        if (endLabel) endLabel.textContent = 'End Task';
+        if (endLabel) endLabel.textContent = 'End task';
         if (restoreFocus) contextMenuOpener?.focus?.({ preventScroll: true });
         contextMenuOpener = null;
     }
@@ -1779,11 +2034,16 @@ function attachStaticHandlers() {
     bindOnce('btn-export-usage', 'click', exportUsageCsv);
     bindOnce('btn-speed-test', 'click', runSpeedTest);
     bindOnce('btn-ping', 'click', runPingTest);
-    bindOnce('btn-refresh-network', 'click', refreshNetwork);
+    bindOnce('btn-network-scan', 'click', refreshNetwork);
     bindOnce('btn-select-all', 'click', (e) => toggleSelectAllCleaner(e.currentTarget));
     bindOnce('btn-scan', 'click', scanTempFiles);
     bindOnce('btn-clean', 'click', cleanTempFiles);
     bindOnce('btn-mem-refresh', 'click', refreshRunningProcesses);
+    bindOnce('toast', 'click', () => {
+        if (toastTimeoutId) clearTimeout(toastTimeoutId);
+        processToastQueue();
+    }, 'click:toast');
+    attachNetworkPresetHandlers();
 
     [
         'pref-light-mode',
@@ -1799,6 +2059,7 @@ function attachStaticHandlers() {
     }, 'input:refresh-rate');
 
     bindOnce(getProcessSearchInput(), 'input', debounce(renderProcesses, 150), 'input:process-search');
+    bindOnce('firewall-rule-search', 'input', debounce(renderFirewallRules, 150), 'input:firewall-search');
     bindOnce('proc-search', 'input', debounce(renderRunningProcesses, 150), 'input:proc-search');
     bindOnce('ping-input', 'keydown', (e) => {
         if (e.key === 'Enter') {
@@ -1837,7 +2098,7 @@ function attachStaticHandlers() {
 
     bindOnce(contextMenu, 'keydown', (e) => {
         const items = [...contextMenu.querySelectorAll('[role="menuitem"]')]
-            .filter(item => item.style.display !== 'none');
+            .filter(item => item.style.display !== 'none' && !item.disabled);
         if (!items.length) return;
         const index = items.indexOf(document.activeElement);
         if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
@@ -1876,7 +2137,7 @@ function attachStaticHandlers() {
             try {
                 const res = await pywebview.api.open_file_location(pathToOpen);
                 if (!res.success) {
-                    showToast("Failed to open location: " + res.error, { force: true });
+                    showToast("Failed to open location: " + res.error, { type: 'error', force: true });
                 }
             } catch (err) {
                 console.error(err);
@@ -1885,7 +2146,7 @@ function attachStaticHandlers() {
     });
 
     bindOnce('ctx-end-task', 'click', async (e) => {
-        if (!activeContextPid) return;
+        if (!activeContextPid || activeContextSystem) return;
         if (!endTaskArmed) {
             e.stopPropagation();
             endTaskArmed = true;
@@ -1894,7 +2155,7 @@ function attachStaticHandlers() {
             if (endTaskArmTimer) clearTimeout(endTaskArmTimer);
             endTaskArmTimer = setTimeout(() => {
                 endTaskArmed = false;
-                if (label) label.textContent = 'End Task';
+                if (label) label.textContent = 'End task';
             }, 3000);
             return;
         }
@@ -1904,11 +2165,11 @@ function attachStaticHandlers() {
         hideContextMenu(true);
         try {
             const res = await pywebview.api.kill_process(pidToKill, nameToKill, createTimeToKill);
-            showToast(res.success ? "Process ended." : `Error: ${res.error}`, { force: true });
+            showToast(res.success ? "Process ended." : `Error: ${res.error}`, { type: res.success ? 'success' : 'error', force: true });
             refreshProcesses();
             refreshRunningProcesses();
         } catch (err) {
-            showToast("Failed to end process.", { force: true });
+            showToast("Failed to end process.", { type: 'error', force: true });
         }
     });
 
@@ -1935,14 +2196,14 @@ function attachStaticHandlers() {
             });
             const connCount = (res.connections || []).length;
             const table = `
-                <div class="conn-summary">${connCount} connection(s) &middot; PID ${escHtml(pidForConn)}</div>
+                <div class="conn-summary">${connCount} connection${connCount === 1 ? '' : 's'} &middot; PID ${escHtml(pidForConn)}</div>
                 <table class="process-table">
                     <thead><tr><th scope="col">Protocol</th><th scope="col">Local Address</th><th scope="col">Remote Address</th><th scope="col">Status</th></tr></thead>
                     <tbody>${rows || '<tr><td colspan="4" class="loading-cell">No active connections.</td></tr>'}</tbody>
                 </table>`;
             showModal(`Connections — ${res.name || ''}`, table);
         } catch (err) {
-            showToast("Failed to fetch connections.", { force: true });
+            showToast("Failed to fetch connections.", { type: 'error', force: true });
         }
     });
 
@@ -1993,38 +2254,38 @@ function maybeShowWelcome() {
     const html = `
         <div class="welcome-steps">
             <div class="welcome-step">
-                <i class="fas fa-user-shield"></i>
+                <i class="fas fa-user-shield" aria-hidden="true"></i>
                 <div>
                     <div class="step-title">Run as Administrator</div>
-                    <div class="step-desc">Administrator mode unlocks firewall blocking, lockdown and process control.</div>
+                    <div class="step-desc">Administrator mode unlocks firewall blocking, lockdown, and process control.</div>
                 </div>
             </div>
             <div class="welcome-step">
-                <i class="fas fa-shield-halved"></i>
+                <i class="fas fa-shield-halved" aria-hidden="true"></i>
                 <div>
                     <div class="step-title">Manage application access</div>
-                    <div class="step-desc">Use the Block switch to manage an application's network access.</div>
+                    <div class="step-desc">Use the Block switch to manage an application's network access in Windows Defender Firewall.</div>
                 </div>
             </div>
             <div class="welcome-step">
-                <i class="fas fa-hand-paper"></i>
+                <i class="fas fa-lock" aria-hidden="true"></i>
                 <div>
                     <div class="step-title">Global lockdown</div>
-                    <div class="step-desc">Enable lockdown from the sidebar to block inbound and outbound traffic.</div>
+                    <div class="step-desc">Enable lockdown from the sidebar to block all inbound and outbound traffic during emergencies.</div>
                 </div>
             </div>
             <div class="welcome-step">
-                <i class="fas fa-chart-column"></i>
+                <i class="fas fa-chart-column" aria-hidden="true"></i>
                 <div>
                     <div class="step-title">Track your data</div>
-                    <div class="step-desc">View 30 days of usage or export a CSV. Set a daily data cap alert in Settings.</div>
+                    <div class="step-desc">View 30 days of local usage or export a CSV. Set a daily data cap alert in Settings.</div>
                 </div>
             </div>
             <div class="welcome-step">
-                <i class="fas fa-network-wired"></i>
+                <i class="fas fa-network-wired" aria-hidden="true"></i>
                 <div>
-                    <div class="step-title">Right-click for more</div>
-                    <div class="step-desc">Right-click any process row to view its live connections, open its file location, or end the task. Click column headers to sort.</div>
+                    <div class="step-title">Inspect live sockets</div>
+                    <div class="step-desc">Click the row menu button or right-click any process to inspect connections, open its folder, or end the task.</div>
                 </div>
             </div>
         </div>

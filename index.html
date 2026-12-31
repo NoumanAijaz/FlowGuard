@@ -43,13 +43,19 @@
                         <path d="M118 118 L176 118 L154 147 L118 147 Z" fill="url(#fg-f-mid)"/>
                     </svg>
                 </span>
-                <div class="brand-copy"><h1>FlowGuard</h1><span>Network console</span></div>
+                <div class="brand-copy">
+                    <div class="brand-title-row">
+                        <h1>FlowGuard</h1>
+                        <span class="version-pill" id="sidebar-version">v1.1</span>
+                    </div>
+                    <span>Network console</span>
+                </div>
             </div>
             <nav aria-label="Primary">
                 <p class="nav-heading" id="monitor-nav-heading">Monitor</p>
                 <ul class="nav-links" aria-labelledby="monitor-nav-heading">
                     <li role="button" tabindex="0" class="active" data-page="dashboard" data-page-label="Overview" aria-current="page"><i class="fas fa-chart-line" aria-hidden="true"></i><span>Overview</span></li>
-                    <li role="button" tabindex="0" data-page="firewall" data-page-label="Firewall"><i class="fas fa-shield-halved" aria-hidden="true"></i><span>Firewall</span></li>
+                    <li role="button" tabindex="0" data-page="firewall" data-page-label="Firewall"><i class="fas fa-shield-halved" aria-hidden="true"></i><span>Firewall</span><span class="nav-badge hidden" id="nav-rule-badge">0</span></li>
                     <li role="button" tabindex="0" data-page="usage" data-page-label="Usage"><i class="fas fa-chart-column" aria-hidden="true"></i><span>Usage</span></li>
                     <li role="button" tabindex="0" data-page="network" data-page-label="Network tools"><i class="fas fa-network-wired" aria-hidden="true"></i><span>Network tools</span></li>
                 </ul>
@@ -72,7 +78,7 @@
         <div class="workspace">
             <header class="workspace-topbar">
                 <nav class="workspace-breadcrumb" aria-label="Current location">
-                    <span class="workspace-root">Workspace</span>
+                    <span class="workspace-root">FlowGuard</span>
                     <i class="fas fa-chevron-right" aria-hidden="true"></i>
                     <span id="workspace-page">Overview</span>
                 </nav>
@@ -84,7 +90,7 @@
                     <header class="page-header">
                         <div class="page-intro">
                             <h2 id="dashboard-heading">Network overview</h2>
-                            <p>Monitor connection activity and control access for running applications.</p>
+                            <p>Monitor live throughput, active sockets, and firewall rules for running applications.</p>
                         </div>
                         <div class="page-actions">
                             <button type="button" id="btn-refresh-processes" class="btn btn-secondary"><i class="fas fa-arrows-rotate" aria-hidden="true"></i> Refresh processes</button>
@@ -94,22 +100,34 @@
                     <div class="metric-grid" role="group" aria-label="Current network activity">
                         <article class="metric-card metric-download">
                             <i class="fas fa-arrow-down metric-icon" aria-hidden="true"></i>
-                            <div class="metric-content"><h3 class="metric-label">Download</h3><div class="metric-value" id="total-download">0 B/s</div></div>
+                            <div class="metric-content">
+                                <h3 class="metric-label">Download</h3>
+                                <div class="metric-value" id="total-download">0 B/s</div>
+                                <div class="metric-sub" id="peak-download">Peak: 0 B/s</div>
+                            </div>
                         </article>
                         <article class="metric-card metric-upload">
                             <i class="fas fa-arrow-up metric-icon" aria-hidden="true"></i>
-                            <div class="metric-content"><h3 class="metric-label">Upload</h3><div class="metric-value" id="total-upload">0 B/s</div></div>
+                            <div class="metric-content">
+                                <h3 class="metric-label">Upload</h3>
+                                <div class="metric-value" id="total-upload">0 B/s</div>
+                                <div class="metric-sub" id="peak-upload">Peak: 0 B/s</div>
+                            </div>
                         </article>
                         <article class="metric-card metric-applications">
                             <i class="fas fa-window-restore metric-icon" aria-hidden="true"></i>
-                            <div class="metric-content"><h3 class="metric-label">Active applications</h3><div class="metric-value" id="summary-active">—</div></div>
+                            <div class="metric-content">
+                                <h3 class="metric-label">Active applications</h3>
+                                <div class="metric-value" id="summary-active">—</div>
+                                <div class="metric-sub" id="summary-connections">Awaiting sockets</div>
+                            </div>
                         </article>
                     </div>
 
                     <div class="dashboard-grid">
                         <article id="dashboard-stats" class="card chart-card">
                             <div class="card-header">
-                                <div class="card-title"><h3>Network throughput</h3><p>Traffic across monitored adapters</p></div>
+                                <div class="card-title"><h3>Network throughput</h3><p>Live transfer rate across non-loopback adapters</p></div>
                                 <div class="chart-meta">
                                     <time id="dashboard-last-sample" class="time-range">Awaiting sample</time>
                                     <div class="chart-legend"><span class="legend-download">Download</span><span class="legend-upload">Upload</span></div>
@@ -126,8 +144,8 @@
                             </div>
                             <dl class="status-list">
                                 <div class="status-row"><dt>Global lockdown</dt><dd class="firewall-state" id="dashboard-lockdown-status">Checking</dd></div>
-                            <div class="status-row"><dt>Application block rules</dt><dd id="dashboard-rule-count" class="data-mono">—</dd></div>
-                            <div class="status-row"><dt>Session privileges</dt><dd id="dashboard-privilege">Checking</dd></div>
+                                <div class="status-row"><dt>Application block rules</dt><dd id="dashboard-rule-count" class="data-mono">—</dd></div>
+                                <div class="status-row"><dt>Session privileges</dt><dd id="dashboard-privilege">Checking</dd></div>
                             </dl>
                             <div id="dashboard-firewall-warnings" class="firewall-health-banner hidden" role="alert"></div>
                             <button type="button" class="btn btn-secondary firewall-link" id="dashboard-open-firewall">Manage firewall <i class="fas fa-arrow-right" aria-hidden="true"></i></button>
@@ -136,12 +154,15 @@
 
                     <div class="process-section card">
                         <div class="section-header">
-                            <div class="card-title"><h3>User applications</h3><p>Applications with open network connections</p></div>
+                            <div class="card-title">
+                                <h3>User applications <span class="count-pill" id="user-process-count">0</span></h3>
+                                <p>Applications with active network sockets</p>
+                            </div>
                             <div class="card-actions">
                                 <div class="search-bar">
                                     <i class="fas fa-search" aria-hidden="true"></i>
                                     <label for="dashboard-process-search" class="sr-only">Filter network processes</label>
-                                    <input type="search" id="dashboard-process-search" placeholder="Name, path, or PID">
+                                    <input type="search" id="dashboard-process-search" placeholder="Filter by name, path, or PID">
                                 </div>
                             </div>
                         </div>
@@ -154,11 +175,12 @@
                                         <th scope="col">Status</th>
                                         <th scope="col" class="sortable" data-sort="net" aria-sort="none" title="Process I/O includes disk and operating system reads and writes">I/O rate</th>
                                         <th scope="col">Block network</th>
+                                        <th scope="col" class="col-actions"><span class="sr-only">Actions</span></th>
                                     </tr>
                                 </thead>
                                 <tbody id="user-process-list">
                                     <tr>
-                                        <td colspan="5" class="loading-cell">Waiting for network activity…</td>
+                                        <td colspan="6" class="loading-cell">Waiting for network activity…</td>
                                     </tr>
                                 </tbody>
                             </table>
@@ -168,7 +190,10 @@
                     <!-- System Processes Section -->
                     <div class="process-section card">
                         <div class="section-header">
-                            <h3>System processes</h3>
+                            <div class="card-title">
+                                <h3>System processes <span class="count-pill" id="system-process-count">0</span></h3>
+                                <p>Core Windows services and OS components</p>
+                            </div>
                         </div>
                         <div class="process-table-container">
                             <table class="process-table" aria-label="System processes">
@@ -179,11 +204,12 @@
                                         <th scope="col">Status</th>
                                         <th scope="col" class="sortable" data-sort="net" aria-sort="none" title="Process I/O rate (Disk and OS reads/writes)">I/O rate</th>
                                         <th scope="col">Block network</th>
+                                        <th scope="col" class="col-actions"><span class="sr-only">Actions</span></th>
                                     </tr>
                                 </thead>
                                 <tbody id="system-process-list">
                                     <tr>
-                                        <td colspan="5" class="loading-cell">Waiting for system processes…</td>
+                                        <td colspan="6" class="loading-cell">Waiting for system processes…</td>
                                     </tr>
                                 </tbody>
                             </table>
@@ -196,7 +222,7 @@
                     <header class="page-header">
                         <div class="page-intro">
                             <h2 id="firewall-heading">Firewall</h2>
-                            <p>Inspect FlowGuard rules and restore network access to blocked applications.</p>
+                            <p>Inspect FlowGuard rules in Windows Defender Firewall and restore access to blocked applications.</p>
                         </div>
                         <div class="page-actions">
                             <button type="button" id="btn-refresh-firewall" class="btn btn-secondary"><i class="fas fa-arrows-rotate" aria-hidden="true"></i> Refresh rules</button>
@@ -207,13 +233,22 @@
 
                     <div class="card process-section">
                         <div class="card-header">
-                            <h3>Application rules</h3>
+                            <div class="card-title">
+                                <h3>Application rules <span class="count-pill" id="firewall-rule-count">0</span></h3>
+                            </div>
+                            <div class="card-actions">
+                                <div class="search-bar">
+                                    <i class="fas fa-search" aria-hidden="true"></i>
+                                    <label for="firewall-rule-search" class="sr-only">Filter firewall rules</label>
+                                    <input type="search" id="firewall-rule-search" placeholder="Filter rules or paths">
+                                </div>
+                            </div>
                         </div>
                         <div class="process-table-container">
                             <table class="process-table" aria-label="Application firewall rules">
                                 <thead>
                                     <tr>
-                                        <th scope="col">Rule name</th>
+                                        <th scope="col">Application</th>
                                         <th scope="col">Executable path</th>
                                         <th scope="col">Status</th>
                                         <th scope="col"><span class="sr-only">Actions</span></th>
@@ -234,7 +269,7 @@
                     <header class="page-header">
                         <div class="page-intro">
                             <h2 id="usage-heading">Data usage</h2>
-                            <p>Review transmitted and received data recorded while FlowGuard is running.</p>
+                            <p>Review transmitted and received data recorded locally while FlowGuard is running.</p>
                         </div>
                         <div class="page-actions">
                             <button type="button" id="btn-export-usage" class="btn btn-secondary"><i class="fas fa-file-export" aria-hidden="true"></i> Export CSV</button>
@@ -265,6 +300,16 @@
                         </div>
                     </div>
 
+                    <div class="card cap-card hidden" id="usage-cap-card">
+                        <div class="cap-header">
+                            <span class="cap-title"><i class="fas fa-bell card-icon" aria-hidden="true"></i> Daily data cap</span>
+                            <span class="cap-meta data-mono" id="usage-cap-meta">0 GB / 0 GB</span>
+                        </div>
+                        <div class="cap-bar-track" role="progressbar" id="usage-cap-bar-track" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+                            <div class="cap-bar-fill" id="usage-cap-bar-fill"></div>
+                        </div>
+                    </div>
+
                     <div class="card chart-card">
                         <div class="card-header">
                             <div class="card-title"><h3>Daily usage</h3><p>Last 30 days</p></div>
@@ -280,7 +325,7 @@
                     <header class="page-header">
                         <div class="page-intro">
                             <h2 id="network-heading">Network tools</h2>
-                            <p>Measure download speed and latency, and inspect known local devices.</p>
+                            <p>Measure download throughput and latency, and inspect discovered local devices.</p>
                         </div>
                     </header>
 
@@ -289,7 +334,7 @@
                             <div class="card-header">
                                 <h3><i class="fas fa-gauge-high card-icon" aria-hidden="true"></i> Download speed</h3>
                             </div>
-                            <p class="tool-copy">Measure throughput using a public test server.</p>
+                            <p class="tool-copy">Measure actual download throughput against public CDN test endpoints.</p>
                             <div class="tool-actions">
                                 <button type="button" id="btn-speed-test" class="btn btn-primary">
                                     <i class="fas fa-bolt" aria-hidden="true"></i> Start test
@@ -307,6 +352,11 @@
                                 <label for="ping-input" class="sr-only">Hostname or IP</label>
                                 <input type="text" id="ping-input" placeholder="Hostname or IP address" value="1.1.1.1" spellcheck="false">
                             </div>
+                            <div class="ping-presets" aria-label="Quick ping hosts">
+                                <button type="button" class="chip-btn" data-ping-host="1.1.1.1">1.1.1.1</button>
+                                <button type="button" class="chip-btn" data-ping-host="8.8.8.8">8.8.8.8</button>
+                                <button type="button" class="chip-btn" data-ping-host="google.com">google.com</button>
+                            </div>
                             <div class="tool-actions">
                                 <button type="button" id="btn-ping" class="btn btn-secondary">Send 4 pings</button>
                                 <div id="ping-result" class="tool-result" aria-live="polite"></div>
@@ -316,8 +366,10 @@
 
                     <div class="card process-section">
                         <div class="card-header">
-                            <h3>Local devices</h3>
-                            <button type="button" id="btn-refresh-network" class="btn btn-secondary"><i class="fas fa-arrows-rotate" aria-hidden="true"></i> Scan devices</button>
+                            <div class="card-title">
+                                <h3>Local devices <span class="count-pill" id="network-device-count">0</span></h3>
+                            </div>
+                            <button type="button" id="btn-network-scan" class="btn btn-secondary"><i class="fas fa-arrows-rotate" aria-hidden="true"></i> Scan devices</button>
                         </div>
                         <div class="process-table-container">
                             <table class="process-table" aria-label="Local network devices">
@@ -343,7 +395,7 @@
                     <header class="page-header">
                         <div class="page-intro">
                             <h2 id="optimizer-heading">System optimizer</h2>
-                            <p>Reclaim disk space and inspect memory use by running processes.</p>
+                            <p>Reclaim disk space from browser and system caches, and inspect process memory usage.</p>
                         </div>
                     </header>
 
@@ -415,17 +467,17 @@
                                     </tbody>
                                 </table>
                             </div>
-                            <p class="optimizer-hint">Right-click a process for connection details and actions.</p>
+                            <p class="optimizer-hint">Right-click a process for connection details, file location, and task actions.</p>
                         </div>
                     </div>
                 </section>
 
-
+                <!-- Settings Page -->
                 <section id="settings" class="page" aria-labelledby="settings-heading">
                     <header class="page-header">
                         <div class="page-intro">
                             <h2 id="settings-heading">Settings</h2>
-                            <p>Set how FlowGuard runs, displays information, and alerts you.</p>
+                            <p>Configure how FlowGuard runs, displays telemetry, and notifies you.</p>
                         </div>
                     </header>
 
@@ -458,8 +510,8 @@
                             <div class="card-header"><h3><i class="fas fa-bell card-icon" aria-hidden="true"></i> Notifications</h3></div>
                             <div class="setting-row">
                                 <div class="setting-copy">
-                                    <label for="pref-notifications">In-app notifications</label>
-                                    <p>Show alerts for newly detected apps and other events.</p>
+                                    <label for="pref-notifications">Background alerts</label>
+                                    <p>Show alerts for newly detected apps and daily data-cap thresholds.</p>
                                 </div>
                                 <label class="switch">
                                     <input type="checkbox" id="pref-notifications" checked>
@@ -469,7 +521,7 @@
                             <div class="setting-row">
                                 <div class="setting-copy">
                                     <label for="pref-data-cap">Daily data cap</label>
-                                    <p>Notify me when daily usage reaches this amount. Set to 0 to disable.</p>
+                                    <p>Alert when daily usage approaches or hits this limit. Set to 0 to disable.</p>
                                 </div>
                                 <div class="setting-control field-unit">
                                     <input type="number" id="pref-data-cap" min="0" max="9999" step="1" value="0">
@@ -499,6 +551,24 @@
                                     <input type="range" id="pref-refresh-rate" min="1" max="10" value="2" aria-valuetext="2 seconds">
                                     <output id="pref-refresh-val" for="pref-refresh-rate">2s</output>
                                 </div>
+                            </div>
+                        </article>
+
+                        <article class="card settings-card">
+                            <div class="card-header"><h3><i class="fas fa-database card-icon" aria-hidden="true"></i> Storage &amp; recovery</h3></div>
+                            <div class="setting-row">
+                                <div class="setting-copy">
+                                    <label>Local database</label>
+                                    <p class="data-mono about-path" id="about-db-path">Local SQLite storage</p>
+                                </div>
+                                <span class="version-pill">Auto WAL</span>
+                            </div>
+                            <div class="setting-row">
+                                <div class="setting-copy">
+                                    <label>Emergency lockdown reset</label>
+                                    <p>Run <code class="inline-code">FlowGuard.exe --reset-lockdown</code> as Administrator to clear lockdown rules from CLI.</p>
+                                </div>
+                                <span class="version-pill" id="about-version">v1.1.0</span>
                             </div>
                         </article>
                     </div>

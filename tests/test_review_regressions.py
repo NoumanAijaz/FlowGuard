@@ -298,13 +298,14 @@ class TestUiServerAndBridgeSecurity(unittest.TestCase):
         expected_methods = {
             "is_admin", "get_processes", "kill_process", "get_process_connections",
             "is_lockdown_active", "toggle_lockdown", "get_firewall_rules",
-            "get_firewall_health", "toggle_firewall", "get_stats", "get_prefs",
-            "save_prefs", "get_period_totals", "get_usage_history",
+            "get_firewall_health", "toggle_firewall", "get_stats", "get_app_info",
+            "get_prefs", "save_prefs", "get_period_totals", "get_usage_history",
             "export_usage_csv", "get_network_devices", "scan_temp_files",
             "clean_temp_files", "get_running_processes", "open_file_location",
             "speed_test", "ping_host", "is_startup_enabled", "set_startup",
         }
         self.assertEqual(public_methods, expected_methods)
+        self.assertNotIn("checkpoint_db", public_methods)
         self.assertFalse(hasattr(bridge, "_api"))
         self.assertFalse(hasattr(bridge, "__dict__"))
         self.assertEqual(bridge.get_firewall_health(), {"healthy": True, "warnings": []})

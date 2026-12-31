@@ -1,7 +1,6 @@
 import csv
 import ctypes
 from contextlib import closing, contextmanager
-from ctypes import wintypes
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import ipaddress
@@ -18,23 +17,87 @@ import sys
 import tempfile
 import threading
 import time
+from types import SimpleNamespace
 import urllib.error
 import urllib.parse
 import urllib.request
 import weakref
-import winreg
 from datetime import datetime, timedelta
 from pathlib import Path
 
 import psutil
-import webview
+
+try:
+    from ctypes import wintypes
+except (ImportError, ValueError):
+    wintypes = SimpleNamespace(
+        BOOL=ctypes.c_int,
+        DWORD=ctypes.c_uint32,
+        HANDLE=ctypes.c_void_p,
+        HKEY=ctypes.c_void_p,
+        HWND=ctypes.c_void_p,
+        LONG=ctypes.c_long,
+        LPCWSTR=ctypes.c_wchar_p,
+        LPVOID=ctypes.c_void_p,
+        UINT=ctypes.c_uint,
+    )
+
+try:
+    import winreg
+except ImportError:
+    def _winreg_unavailable(*_args, **_kwargs):
+        raise OSError("Windows Registry is unavailable on this platform.")
+
+    winreg = SimpleNamespace(
+        HKEY_LOCAL_MACHINE=0x80000002,
+        HKEY_CURRENT_USER=0x80000001,
+        KEY_SET_VALUE=0x0002,
+        REG_SZ=1,
+        OpenKey=_winreg_unavailable,
+        CloseKey=_winreg_unavailable,
+        EnumValue=_winreg_unavailable,
+        QueryValueEx=_winreg_unavailable,
+        SetValueEx=_winreg_unavailable,
+        DeleteValue=_winreg_unavailable,
+    )
+
+try:
+    import webview
+except ImportError:
+    def _webview_unavailable(*_args, **_kwargs):
+        raise RuntimeError("pywebview is required to launch the FlowGuard desktop interface.")
+
+    webview = SimpleNamespace(
+        SAVE_DIALOG=20,
+        FileDialog=SimpleNamespace(SAVE=20),
+        settings={},
+        create_window=_webview_unavailable,
+        start=_webview_unavailable,
+    )
 
 try:
     import win32evtlog
     import win32event
     _HAS_WIN32EVTLOG = True
 except ImportError:
+    def _win32_unavailable(*_args, **_kwargs):
+        raise OSError("pywin32 event log APIs are unavailable on this platform.")
+
+    win32evtlog = SimpleNamespace(
+        EvtSubscribe=_win32_unavailable,
+        EvtSubscribeToFutureEvents=1,
+        EvtNext=_win32_unavailable,
+    )
+    win32event = SimpleNamespace(
+        CreateEvent=_win32_unavailable,
+        WaitForMultipleObjects=_win32_unavailable,
+        SetEvent=_win32_unavailable,
+        WAIT_OBJECT_0=0,
+        WAIT_FAILED=0xFFFFFFFF,
+    )
     _HAS_WIN32EVTLOG = False
+
+APP_VERSION = "1.1.0"
 
 SECONDS_PER_DAY = 86400
 DB_PRUNE_DAYS = 90
@@ -208,7 +271,9 @@ def _migrate_legacy_db():
             row = destination.execute("PRAGMA integrity_check").fetchone()
             if not row or row[0] != "ok":
                 raise sqlite3.DatabaseError(f"Integrity check failed: {row}")
-        # On Windows, rename fails if another launch has already created current.
+        # Never overwrite a database created concurrently during backup (POSIX os.rename overwrites).
+        if os.path.exists(current):
+            raise FileExistsError(f"Target database already exists: {current}")
         os.rename(tmp_target, current)
         tmp_target = None
         print(f"Migrated database from {legacy} to {current}")
@@ -1375,6 +1440,12 @@ class Api:
                     )
                     for row in c.fetchall()
                 }
+                conn_counts = {}
+                for conn_item in connections:
+                    cid = getattr(conn_item, 'pid', None)
+                    if cid and cid != 0 and cid != my_pid:
+                        conn_counts[cid] = conn_counts.get(cid, 0) + 1
+
                 to_insert = []
                 for conn_item in connections:
                     pid = getattr(conn_item, 'pid', None)
@@ -1415,7 +1486,8 @@ class Api:
                             "is_new": is_new,
                             "is_system": is_sys,
                             "io_bps": io_rate,
-                            "net_bps": io_rate
+                            "net_bps": io_rate,
+                            "connections": conn_counts.get(pid, 1)
                         }
                     except (psutil.NoSuchProcess, psutil.AccessDenied, OSError):
                         continue
@@ -1972,11 +2044,14 @@ class Api:
         """Blocks or unblocks an application in Windows Firewall (outbound + inbound) with verification."""
         if not self.is_admin():
             return {"success": False, "error": "Administrator privileges required"}
+        name = str(name or "").strip()
         if rule_name and not self._is_valid_block_rule_name(rule_name):
             return {"success": False, "error": "Invalid FlowGuard application rule name."}
-        if isinstance(name, str) and name.lower().startswith("flowguard_block_") \
+        if name.lower().startswith("flowguard_block_") \
                 and not self._is_valid_block_rule_name(name):
             return {"success": False, "error": "Invalid FlowGuard application rule name."}
+        if block and not name:
+            return {"success": False, "error": "Application name is required."}
 
         try:
             clean_path = "" if (not path or path == "N/A") else str(path).strip()
@@ -1985,7 +2060,7 @@ class Api:
                 rules_to_delete = set()
                 if rule_name:
                     rules_to_delete.add(rule_name)
-                elif isinstance(name, str) and name.lower().startswith('flowguard_block_'):
+                elif name.lower().startswith('flowguard_block_'):
                     rules_to_delete.add(name)
                 elif clean_path:
                     if clean_path.startswith(('\\\\', '//')):
@@ -2108,6 +2183,18 @@ class Api:
         except Exception as e:
             return {"success": False, "error": str(e)}
 
+    def _maybe_maintain_db(self, now):
+        """Prunes expired usage history and checkpoints WAL periodically."""
+        if now - self._last_prune >= self._prune_interval:
+            try:
+                with get_db() as db_conn:
+                    _prune_usage_history(db_conn)
+                    _wal_checkpoint(db_conn)
+                    db_conn.commit()
+                self._last_prune = now
+            except Exception as e:
+                print(f"Error pruning and checkpointing database: {e}")
+
     def get_stats(self):
         """Returns global network stats and logs to DB (excluding loopback)."""
         with self._stats_lock:
@@ -2119,6 +2206,7 @@ class Api:
             # and get logged as phantom usage. Hold the last known totals instead.
             if (stats.bytes_sent == 0 and stats.bytes_recv == 0
                     and (self.last_global_stats.bytes_sent or self.last_global_stats.bytes_recv)):
+                self._maybe_maintain_db(now)
                 return {
                     "bytes_sent": self.last_global_stats.bytes_sent,
                     "bytes_recv": self.last_global_stats.bytes_recv,
@@ -2131,6 +2219,7 @@ class Api:
             if self.last_global_stats.bytes_sent == 0 and self.last_global_stats.bytes_recv == 0:
                 self.last_global_stats = stats
                 self.last_stats_time = now
+                self._maybe_maintain_db(now)
                 return {
                     "bytes_sent": stats.bytes_sent,
                     "bytes_recv": stats.bytes_recv,
@@ -2159,15 +2248,7 @@ class Api:
 
             # Pruning and WAL checkpointing only happen at startup otherwise; keep it bounded for
             # long-running sessions (at most once per _prune_interval).
-            if now - self._last_prune >= self._prune_interval:
-                try:
-                    with get_db() as db_conn:
-                        _prune_usage_history(db_conn)
-                        _wal_checkpoint(db_conn)
-                        db_conn.commit()
-                    self._last_prune = now
-                except Exception as e:
-                    print(f"Error pruning and checkpointing database: {e}")
+            self._maybe_maintain_db(now)
 
             self.last_global_stats = stats
             self.last_stats_time = now
@@ -2186,6 +2267,16 @@ class Api:
             return {"success": True, "checkpoint": list(res) if res else None}
         except Exception as e:
             return {"success": False, "error": str(e)}
+
+    def get_app_info(self):
+        """Returns runtime version and local storage details for the Settings About panel."""
+        return {
+            "version": APP_VERSION,
+            "data_dir": get_data_dir(),
+            "db_path": _db_path(),
+            "memory_fallback": bool(_DB_MEMORY_FALLBACK),
+            "platform": sys.platform,
+        }
 
     _ALLOWED_PREF_KEYS = frozenset({
         'notifications', 'lightMode', 'largeText',
@@ -2400,11 +2491,15 @@ class Api:
             result = subprocess.run([arp_bin, '-a'], capture_output=True, text=True,
                                     errors='ignore', timeout=10, creationflags=creationflags)
             for line in result.stdout.splitlines():
-                match = re.search(r'^\s*([0-9\.]+)\s+([0-9a-f]{2}[-:][0-9a-f]{2}[-:]'
+                match = re.search(r'^\s*(\d{1,3}(?:\.\d{1,3}){3})\s+([0-9a-f]{2}[-:][0-9a-f]{2}[-:]'
                                   r'[0-9a-f]{2}[-:][0-9a-f]{2}[-:][0-9a-f]{2}[-:]'
                                   r'[0-9a-f]{2})\s+(\w+)', line, re.IGNORECASE)
                 if match:
                     ip, mac, type_raw = match.groups()
+                    try:
+                        ipaddress.IPv4Address(ip)
+                    except ValueError:
+                        continue
                     mac_norm = mac.lower().replace(':', '-')
                     excluded = (mac_norm == 'ff-ff-ff-ff-ff-ff'
                                 or mac_norm.startswith('01-00-5e')
@@ -2412,11 +2507,11 @@ class Api:
                     if excluded:
                         continue
 
-                    # Normalize type strings (e.g. German "dynamisch" -> "Dynamic")
+                    # Normalize localized type strings (e.g. "dynamisch", "dinamico", "estatico")
                     t_lower = type_raw.lower()
-                    if t_lower.startswith('dyn'):
+                    if t_lower.startswith(('dyn', 'din')):
                         dev_type = "Dynamic"
-                    elif t_lower.startswith('stat'):
+                    elif t_lower.startswith(('stat', 'est')):
                         dev_type = "Static"
                     else:
                         dev_type = type_raw.capitalize()
@@ -3153,13 +3248,14 @@ class Api:
             # Match only individual reply lines; require keyword boundary to
             # avoid matching summary lines (Minimum/Maximum/Average)
             times = []
-            for m in re.finditer(r'\b(?:time|zeit|temps|tiempo|durata)\s*[=<]\s*(\d+)\s*ms', out, re.IGNORECASE):
+            ping_pat = r'\b(?:time|zeit|temps|tiempo|tempo|durata|tijd|czas)\s*[=<]\s*(\d+(?:[.,]\d+)?)\s*ms'
+            for m in re.finditer(ping_pat, out, re.IGNORECASE):
                 match_str = m.group(0).lower()
                 if '<' in match_str:
                     times.append(0.5)
                 else:
                     try:
-                        times.append(float(m.group(1)))
+                        times.append(float(m.group(1).replace(',', '.')))
                     except (ValueError, IndexError):
                         continue
             received = len(times)
@@ -3295,6 +3391,9 @@ class JsBridge:
 
     def get_stats(self):
         return _BRIDGE_TARGETS[self].get_stats()
+
+    def get_app_info(self):
+        return _BRIDGE_TARGETS[self].get_app_info()
 
     def get_prefs(self):
         return _BRIDGE_TARGETS[self].get_prefs()
