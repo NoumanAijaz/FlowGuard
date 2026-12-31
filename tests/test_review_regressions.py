@@ -542,7 +542,8 @@ class TestFirewallHardeningRegressions(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             exe = Path(root) / "app.exe"
             exe.write_bytes(b"")
-            rule_name = self.api._block_rule_name("App", str(exe))
+            canon_exe = os.path.realpath(os.path.normpath(str(exe)))
+            rule_name = self.api._block_rule_name("App", canon_exe)
 
             # If dir=in fails after dir=out succeeds, rollback deletes rule
             with mock.patch.object(self.api, "is_admin", return_value=True), \
@@ -901,6 +902,7 @@ class TestBackendSecurityRegressions(unittest.TestCase):
 
     def test_cleaner_allows_83_short_temp_and_blocks_83_protected_paths(self):
         with tempfile.TemporaryDirectory() as root:
+            root = os.path.realpath(root)
             long_base = Path(root, "Runner Long User Name")
             fake_temp = long_base / "Temp Dir"
             fake_local = long_base / "Local App Data"
@@ -924,7 +926,7 @@ class TestBackendSecurityRegressions(unittest.TestCase):
                 if "~" in short_temp and "~" in short_local:
                     self.assertEqual(
                         app._norm_case_clean(app._get_long_path(short_temp)),
-                        app._norm_case_clean(str(fake_temp)),
+                        app._norm_case_clean(os.path.realpath(str(fake_temp))),
                     )
                     fake_app = long_base / "AppData"
                     fake_sys = long_base / "Windows"
