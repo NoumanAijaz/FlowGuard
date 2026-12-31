@@ -3,7 +3,9 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-eval'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none';">
     <title>FlowGuard</title>
+    <link rel="icon" type="image/x-icon" href="icon.ico">
     <link rel="stylesheet" href="style.css">
     <script src="chart.umd.min.js"></script>
 </head>
@@ -13,7 +15,34 @@
         <!-- Sidebar -->
         <aside class="sidebar" aria-label="Main navigation">
             <div class="logo">
-                <span class="brand-mark" aria-hidden="true"><i class="fas fa-shield-halved"></i></span>
+                <span class="brand-mark" aria-hidden="true">
+                    <svg class="brand-logo" viewBox="0 0 256 256" xmlns="http://www.w3.org/2000/svg">
+                        <defs>
+                            <linearGradient id="fg-rim" x1="26" y1="18" x2="230" y2="238" gradientUnits="userSpaceOnUse">
+                                <stop offset="0%" stop-color="#6ee2f0"/>
+                                <stop offset="50%" stop-color="#72b2f8"/>
+                                <stop offset="100%" stop-color="#a6b2ff"/>
+                            </linearGradient>
+                            <linearGradient id="fg-body" x1="64" y1="18" x2="192" y2="238" gradientUnits="userSpaceOnUse">
+                                <stop offset="0%" stop-color="#253252"/>
+                                <stop offset="48%" stop-color="#151d32"/>
+                                <stop offset="100%" stop-color="#0c101c"/>
+                            </linearGradient>
+                            <linearGradient id="fg-f-top" x1="78" y1="68" x2="186" y2="180" gradientUnits="userSpaceOnUse">
+                                <stop offset="0%" stop-color="#76f0f8"/>
+                                <stop offset="100%" stop-color="#60baf6"/>
+                            </linearGradient>
+                            <linearGradient id="fg-f-mid" x1="118" y1="118" x2="176" y2="147" gradientUnits="userSpaceOnUse">
+                                <stop offset="0%" stop-color="#90aeff"/>
+                                <stop offset="100%" stop-color="#b8c0ff"/>
+                            </linearGradient>
+                        </defs>
+                        <path d="M128 16 C158 16 194 33 218 41 C228 44 230 51 230 63 C230 142 204 198 135 238 C130 241 126 241 121 238 C52 198 26 142 26 63 C26 51 28 44 38 41 C62 33 98 16 128 16 Z" fill="url(#fg-rim)"/>
+                        <path d="M128 22.9 C156 22.9 189.7 38.8 212.1 46.3 C221.4 49.1 223.3 55.6 223.3 66.9 C223.3 140.7 199 193 134.5 230.4 C129.9 233.2 126.1 233.2 121.5 230.4 C57 193 32.7 140.7 32.7 66.9 C32.7 55.6 34.6 49.1 43.9 46.3 C66.3 38.8 100 22.9 128 22.9 Z" fill="url(#fg-body)"/>
+                        <path d="M78 184 L78 88 C78 74 86 68 100 68 L188 68 L164 98 L114 98 C108 98 108 102 108 108 L108 166 Z" fill="url(#fg-f-top)"/>
+                        <path d="M118 118 L176 118 L154 147 L118 147 Z" fill="url(#fg-f-mid)"/>
+                    </svg>
+                </span>
                 <div class="brand-copy"><h1>FlowGuard</h1><span>Network console</span></div>
             </div>
             <nav aria-label="Primary">
@@ -34,7 +63,7 @@
                 <div class="admin-badge" id="admin-status" aria-live="polite">
                     <i class="fas fa-user-shield" aria-hidden="true"></i> Checking access
                 </div>
-                <button type="button" id="lockdown-btn" class="btn-lockdown" onclick="toggleLockdown()" aria-pressed="false" aria-label="Toggle global lockdown">
+                <button type="button" id="lockdown-btn" class="btn-lockdown" aria-pressed="false" aria-label="Toggle global lockdown">
                     <i class="fas fa-lock" aria-hidden="true"></i><span>Enable lockdown</span>
                 </button>
             </div>
@@ -58,7 +87,7 @@
                             <p>Monitor connection activity and control access for running applications.</p>
                         </div>
                         <div class="page-actions">
-                            <button type="button" class="btn btn-secondary" onclick="refreshProcesses()"><i class="fas fa-arrows-rotate" aria-hidden="true"></i> Refresh processes</button>
+                            <button type="button" id="btn-refresh-processes" class="btn btn-secondary"><i class="fas fa-arrows-rotate" aria-hidden="true"></i> Refresh processes</button>
                         </div>
                     </header>
 
@@ -100,6 +129,7 @@
                             <div class="status-row"><dt>Application block rules</dt><dd id="dashboard-rule-count" class="data-mono">—</dd></div>
                             <div class="status-row"><dt>Session privileges</dt><dd id="dashboard-privilege">Checking</dd></div>
                             </dl>
+                            <div id="dashboard-firewall-warnings" class="firewall-health-banner hidden" role="alert"></div>
                             <button type="button" class="btn btn-secondary firewall-link" id="dashboard-open-firewall">Manage firewall <i class="fas fa-arrow-right" aria-hidden="true"></i></button>
                         </article>
                     </div>
@@ -169,9 +199,11 @@
                             <p>Inspect FlowGuard rules and restore network access to blocked applications.</p>
                         </div>
                         <div class="page-actions">
-                            <button type="button" class="btn btn-secondary" onclick="refreshFirewall()"><i class="fas fa-arrows-rotate" aria-hidden="true"></i> Refresh rules</button>
+                            <button type="button" id="btn-refresh-firewall" class="btn btn-secondary"><i class="fas fa-arrows-rotate" aria-hidden="true"></i> Refresh rules</button>
                         </div>
                     </header>
+
+                    <div id="firewall-health-warnings" class="firewall-health-banner hidden" role="alert"></div>
 
                     <div class="card process-section">
                         <div class="card-header">
@@ -205,7 +237,7 @@
                             <p>Review transmitted and received data recorded while FlowGuard is running.</p>
                         </div>
                         <div class="page-actions">
-                            <button type="button" class="btn btn-secondary" onclick="exportUsageCsv()"><i class="fas fa-file-export" aria-hidden="true"></i> Export CSV</button>
+                            <button type="button" id="btn-export-usage" class="btn btn-secondary"><i class="fas fa-file-export" aria-hidden="true"></i> Export CSV</button>
                         </div>
                     </header>
 
@@ -259,7 +291,7 @@
                             </div>
                             <p class="tool-copy">Measure throughput using a public test server.</p>
                             <div class="tool-actions">
-                                <button type="button" id="btn-speed-test" class="btn btn-primary" onclick="runSpeedTest()">
+                                <button type="button" id="btn-speed-test" class="btn btn-primary">
                                     <i class="fas fa-bolt" aria-hidden="true"></i> Start test
                                 </button>
                                 <div id="speed-result" class="tool-result" aria-live="polite"></div>
@@ -276,7 +308,7 @@
                                 <input type="text" id="ping-input" placeholder="Hostname or IP address" value="1.1.1.1" spellcheck="false">
                             </div>
                             <div class="tool-actions">
-                                <button type="button" id="btn-ping" class="btn btn-secondary" onclick="runPingTest()">Send 4 pings</button>
+                                <button type="button" id="btn-ping" class="btn btn-secondary">Send 4 pings</button>
                                 <div id="ping-result" class="tool-result" aria-live="polite"></div>
                             </div>
                         </div>
@@ -285,7 +317,7 @@
                     <div class="card process-section">
                         <div class="card-header">
                             <h3>Local devices</h3>
-                            <button type="button" class="btn btn-secondary" onclick="refreshNetwork()"><i class="fas fa-arrows-rotate" aria-hidden="true"></i> Scan devices</button>
+                            <button type="button" id="btn-refresh-network" class="btn btn-secondary"><i class="fas fa-arrows-rotate" aria-hidden="true"></i> Scan devices</button>
                         </div>
                         <div class="process-table-container">
                             <table class="process-table" aria-label="Local network devices">
@@ -321,8 +353,8 @@
                             <div class="card-header optimizer-card-head">
                                 <h3><i class="fas fa-broom card-icon" aria-hidden="true"></i> Temporary files</h3>
                                 <div class="optimizer-head-actions">
-                                    <button id="btn-select-all" class="btn btn-secondary btn-sm" onclick="toggleSelectAllCleaner(this)" aria-label="Select or deselect all categories" disabled>Select all</button>
-                                    <button id="btn-scan" class="btn btn-secondary btn-sm" onclick="scanTempFiles()" aria-label="Scan for temporary files"><i class="fas fa-search" aria-hidden="true"></i> Scan</button>
+                                    <button type="button" id="btn-select-all" class="btn btn-secondary btn-sm" aria-label="Select or deselect all categories" disabled>Select all</button>
+                                    <button type="button" id="btn-scan" class="btn btn-secondary btn-sm" aria-label="Scan for temporary files"><i class="fas fa-search" aria-hidden="true"></i> Scan</button>
                                 </div>
                             </div>
                             <div class="cleaner-progress hidden" id="cleaner-progress" aria-live="polite">
@@ -343,7 +375,7 @@
                                         </div>
                                         <span class="cleaner-count" id="estimated-clean-count" aria-live="polite"></span>
                                     </div>
-                                    <button id="btn-clean" class="btn btn-clean" onclick="cleanTempFiles()" disabled>
+                                    <button type="button" id="btn-clean" class="btn btn-clean" disabled>
                                         <i class="fas fa-trash-alt" aria-hidden="true"></i> Clean selected
                                     </button>
                                 </div>
@@ -363,7 +395,7 @@
                                         <label for="proc-search" class="sr-only">Filter running processes</label>
                                         <input type="search" id="proc-search" placeholder="Filter processes">
                                     </div>
-                                    <button id="btn-mem-refresh" class="btn btn-secondary btn-sm" onclick="refreshRunningProcesses()" aria-label="Refresh running processes"><i class="fas fa-sync-alt" aria-hidden="true"></i> Refresh</button>
+                                    <button type="button" id="btn-mem-refresh" class="btn btn-secondary btn-sm" aria-label="Refresh running processes"><i class="fas fa-sync-alt" aria-hidden="true"></i> Refresh</button>
                                 </div>
                             </div>
                             <div class="process-table-container mem-table-wrap">
@@ -406,7 +438,7 @@
                                     <p>Use lighter surfaces throughout the console.</p>
                                 </div>
                                 <label class="switch">
-                                    <input type="checkbox" id="pref-light-mode" onchange="updatePreferences()">
+                                    <input type="checkbox" id="pref-light-mode">
                                     <span class="slider"></span>
                                 </label>
                             </div>
@@ -416,7 +448,7 @@
                                     <p>Increase text size for easier reading.</p>
                                 </div>
                                 <label class="switch">
-                                    <input type="checkbox" id="pref-large-text" onchange="updatePreferences()">
+                                    <input type="checkbox" id="pref-large-text">
                                     <span class="slider"></span>
                                 </label>
                             </div>
@@ -430,7 +462,7 @@
                                     <p>Show alerts for newly detected apps and other events.</p>
                                 </div>
                                 <label class="switch">
-                                    <input type="checkbox" id="pref-notifications" checked onchange="updatePreferences()">
+                                    <input type="checkbox" id="pref-notifications" checked>
                                     <span class="slider"></span>
                                 </label>
                             </div>
@@ -440,7 +472,7 @@
                                     <p>Notify me when daily usage reaches this amount. Set to 0 to disable.</p>
                                 </div>
                                 <div class="setting-control field-unit">
-                                    <input type="number" id="pref-data-cap" min="0" max="9999" step="1" value="0" onchange="updatePreferences()">
+                                    <input type="number" id="pref-data-cap" min="0" max="9999" step="1" value="0">
                                     <span>GB/day</span>
                                 </div>
                             </div>
@@ -454,7 +486,7 @@
                                     <p>Launch FlowGuard automatically when you sign in.</p>
                                 </div>
                                 <label class="switch">
-                                    <input type="checkbox" id="pref-startup" onchange="updatePreferences()">
+                                    <input type="checkbox" id="pref-startup">
                                     <span class="slider"></span>
                                 </label>
                             </div>
@@ -464,7 +496,7 @@
                                     <p>How often traffic and process data refresh.</p>
                                 </div>
                                 <div class="setting-control">
-                                    <input type="range" id="pref-refresh-rate" min="1" max="10" value="2" onchange="updatePreferences()" oninput="document.getElementById('pref-refresh-val').textContent = this.value + 's'; this.setAttribute('aria-valuetext', this.value + ' seconds')" aria-valuetext="2 seconds">
+                                    <input type="range" id="pref-refresh-rate" min="1" max="10" value="2" aria-valuetext="2 seconds">
                                     <output id="pref-refresh-val" for="pref-refresh-rate">2s</output>
                                 </div>
                             </div>

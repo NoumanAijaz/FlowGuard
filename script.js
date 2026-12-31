@@ -19,6 +19,15 @@ let prefs = {
     largeText: false,
     dataCapGB: 0
 };
+const DEFAULT_PREFS = Object.freeze({
+    notifications: true,
+    refreshRateMs: 2000,
+    startup: false,
+    lightMode: false,
+    largeText: false,
+    dataCapGB: 0
+});
+const boundListeners = new WeakMap();
 let pollIntervalId = null;
 let tempFilesCategories = [];
 let usageChart = null;
@@ -47,6 +56,23 @@ window.FlowGuard.onFirewallChanged = function() {
     checkLockdownStatus();
 };
 
+function bindOnce(idOrEl, event, handler, key = event) {
+    const el = typeof idOrEl === 'string' ? document.getElementById(idOrEl) : idOrEl;
+    if (!el || typeof el.addEventListener !== 'function') return;
+    let keys = boundListeners.get(el);
+    if (!keys) {
+        keys = new Set();
+        boundListeners.set(el, keys);
+    }
+    if (keys.has(key)) return;
+    keys.add(key);
+    el.addEventListener(event, handler);
+}
+
+function getProcessSearchInput() {
+    return document.getElementById('dashboard-process-search') || document.querySelector('.search-bar input');
+}
+
 // Initialize — ensure correct ordering
 window.addEventListener('pywebviewready', async () => {
     const workspaceStatus = document.getElementById('workspace-status');
@@ -54,6 +80,7 @@ window.addEventListener('pywebviewready', async () => {
         workspaceStatus.textContent = 'Local session';
         workspaceStatus.dataset.state = 'connected';
     }
+    attachStaticHandlers();
     attachProcessTableHandlers();
     attachSortHandlers();
     await loadPreferences();
@@ -68,26 +95,6 @@ window.addEventListener('pywebviewready', async () => {
     refreshProcesses();
     refreshFirewall();
     maybeShowWelcome();
-
-    const searchInput = document.querySelector('.search-bar input');
-    if (searchInput) {
-        searchInput.addEventListener('input', debounce(renderProcesses, 150));
-    }
-    const pingInput = document.getElementById('ping-input');
-    if (pingInput) {
-        pingInput.addEventListener('keydown', (e) => {
-            if (e.key === 'Enter') {
-                e.preventDefault();
-                runPingTest();
-            }
-        });
-    }
-    document.addEventListener('visibilitychange', () => {
-        if (!document.hidden) {
-            updateStats();
-            refreshProcesses();
-        }
-    });
 });
 
 // The registry is the source of truth for the autostart entry
@@ -102,13 +109,18 @@ async function syncStartupPref() {
 
 // ── Appearance (theme / accessibility) ──
 function applyDisplayPrefs(recreateCharts) {
-    document.body.classList.toggle('light-mode', !!prefs.lightMode);
-    document.body.classList.toggle('large-text', !!prefs.largeText);
+    if (document.body && document.body.classList) {
+        document.body.classList.toggle('light-mode', !!prefs.lightMode);
+        document.body.classList.toggle('large-text', !!prefs.largeText);
+    }
     // NOTE: toggling a body class changes layout (fonts, padding, card size),
     // so any chart resize must happen AFTER the browser has applied the new
     // styles. Chart.js measures its parent container — resizing synchronously
     // here reads the stale (pre-theme) size and can grow the canvas each flip.
-    requestAnimationFrame(() => {
+    const schedule = typeof requestAnimationFrame === 'function'
+        ? requestAnimationFrame
+        : (fn) => fn();
+    schedule(() => {
         if (trafficChart) {
             applyChartTheme(trafficChart, ['upload', 'download']);
         }
@@ -172,7 +184,7 @@ function attachProcessTableHandlers() {
             const row = e.target.closest('tr[data-path]');
             if (!row) return;
             if (!row.dataset.path && !row.dataset.pid) return;
-            showProcessContextMenu(e, row.dataset.path, row.dataset.pid);
+            showProcessContextMenu(e, row.dataset.path, row.dataset.pid, row.dataset.name, row.dataset.createTime);
         });
     });
 
@@ -201,7 +213,7 @@ function attachProcessTableHandlers() {
             const row = e.target.closest('tr[data-path]');
             if (!row) return;
             if (!row.dataset.path && !row.dataset.pid) return;
-            showProcessContextMenu(e, row.dataset.path, row.dataset.pid);
+            showProcessContextMenu(e, row.dataset.path, row.dataset.pid, row.dataset.name, row.dataset.createTime);
         });
     }
 }
@@ -252,8 +264,8 @@ function setupNavigation() {
     });
     document.getElementById('dashboard-open-firewall')?.addEventListener('click', () => {
         const firewallLink = document.querySelector('.nav-links li[data-page="firewall"]');
-        firewallLink?.click();
-        firewallLink?.focus();
+        firewallLink?.click?.();
+        firewallLink?.focus?.();
     });
 }
 
@@ -381,63 +393,135 @@ function startPolling() {
     usageIntervalId = setInterval(refreshUsageSummary, 10000);
 }
 
+function coercePrefBool(value, fallback) {
+    if (typeof value === 'boolean') return value;
+    if (value === 1 || value === '1' || value === 'true') return true;
+    if (value === 0 || value === '0' || value === 'false') return false;
+    return fallback;
+}
+
+function sanitizePrefs(raw, base = DEFAULT_PREFS) {
+    const next = {
+        notifications: base.notifications,
+        refreshRateMs: base.refreshRateMs,
+        startup: base.startup,
+        lightMode: base.lightMode,
+        largeText: base.largeText,
+        dataCapGB: base.dataCapGB
+    };
+    if (typeof base.welcomeVersion === 'string') {
+        next.welcomeVersion = base.welcomeVersion.slice(0, 16);
+    }
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+        return next;
+    }
+    if (Object.hasOwn(raw, 'notifications')) {
+        next.notifications = coercePrefBool(raw.notifications, next.notifications);
+    }
+    if (Object.hasOwn(raw, 'lightMode')) {
+        next.lightMode = coercePrefBool(raw.lightMode, next.lightMode);
+    }
+    if (Object.hasOwn(raw, 'largeText')) {
+        next.largeText = coercePrefBool(raw.largeText, next.largeText);
+    }
+    if (Object.hasOwn(raw, 'startup')) {
+        next.startup = coercePrefBool(raw.startup, next.startup);
+    }
+    if (Object.hasOwn(raw, 'refreshRateMs') &&
+        (typeof raw.refreshRateMs === 'number' ||
+            (typeof raw.refreshRateMs === 'string' && raw.refreshRateMs.trim() !== ''))) {
+        const rateNum = Number(raw.refreshRateMs);
+        if (Number.isFinite(rateNum)) {
+            next.refreshRateMs = Math.max(1000, Math.min(Math.round(rateNum), 10000));
+        }
+    }
+    if (Object.hasOwn(raw, 'dataCapGB') &&
+        (typeof raw.dataCapGB === 'number' ||
+            (typeof raw.dataCapGB === 'string' && raw.dataCapGB.trim() !== ''))) {
+        const capNum = Number(raw.dataCapGB);
+        if (Number.isFinite(capNum)) {
+            next.dataCapGB = Math.max(0, Math.min(capNum, 9999));
+        }
+    }
+    if (Object.hasOwn(raw, 'welcomeVersion') && typeof raw.welcomeVersion === 'string') {
+        next.welcomeVersion = raw.welcomeVersion.slice(0, 16);
+    }
+    return next;
+}
+
+function syncRefreshRateDisplay(seconds) {
+    const parsed = parseInt(seconds, 10);
+    const rateSec = Math.max(1, Math.min(Number.isFinite(parsed) ? parsed : 2, 10));
+    const rateEl = document.getElementById('pref-refresh-rate');
+    if (rateEl) {
+        rateEl.value = String(rateSec);
+        if (typeof rateEl.setAttribute === 'function') {
+            rateEl.setAttribute('aria-valuetext', `${rateSec} seconds`);
+        }
+    }
+    const rateVal = document.getElementById('pref-refresh-val');
+    if (rateVal) rateVal.textContent = `${rateSec}s`;
+    return rateSec;
+}
+
 async function loadPreferences() {
+    let loadedFromBackend = false;
     try {
-        let hasLocal = false;
-        const stored = localStorage.getItem('flowguard_prefs');
-        if (stored) {
-            try {
-                const parsed = JSON.parse(stored);
-                prefs = { ...prefs, ...parsed };
-                hasLocal = true;
-            } catch (e) {
-                // Corrupt storage — clear it
-                localStorage.removeItem('flowguard_prefs');
-                console.warn("Cleared corrupt flowguard_prefs");
+        if (typeof pywebview !== 'undefined' && pywebview?.api?.get_prefs) {
+            const backendPrefs = await pywebview.api.get_prefs();
+            if (backendPrefs && typeof backendPrefs === 'object' && !Array.isArray(backendPrefs) &&
+                Object.keys(backendPrefs).length > 0) {
+                prefs = sanitizePrefs(backendPrefs, DEFAULT_PREFS);
+                loadedFromBackend = true;
+                try {
+                    if (typeof localStorage !== 'undefined') {
+                        localStorage.setItem('flowguard_prefs', JSON.stringify(prefs));
+                    }
+                } catch (_) {}
             }
         }
+    } catch (_) {}
 
-        if (!hasLocal) {
-            try {
-                if (window.pywebview && pywebview.api && pywebview.api.get_prefs) {
-                    const backendPrefs = await pywebview.api.get_prefs();
-                    if (backendPrefs && typeof backendPrefs === 'object' && Object.keys(backendPrefs).length > 0) {
-                        if (backendPrefs.notifications !== undefined) prefs.notifications = backendPrefs.notifications === '1';
-                        if (backendPrefs.lightMode !== undefined) prefs.lightMode = backendPrefs.lightMode === '1';
-                        if (backendPrefs.largeText !== undefined) prefs.largeText = backendPrefs.largeText === '1';
-                        if (backendPrefs.refreshRateMs !== undefined) prefs.refreshRateMs = parseInt(backendPrefs.refreshRateMs, 10);
-                        if (backendPrefs.dataCapGB !== undefined) prefs.dataCapGB = parseFloat(backendPrefs.dataCapGB);
-                        if (backendPrefs.welcomeVersion !== undefined) prefs.welcomeVersion = backendPrefs.welcomeVersion;
-                        try {
-                            localStorage.setItem('flowguard_prefs', JSON.stringify(prefs));
-                        } catch (_) {}
+    if (!loadedFromBackend) {
+        try {
+            if (typeof localStorage !== 'undefined') {
+                const stored = localStorage.getItem('flowguard_prefs');
+                if (stored) {
+                    let parsed = null;
+                    let valid = false;
+                    try {
+                        parsed = JSON.parse(stored);
+                        valid = Boolean(parsed && typeof parsed === 'object' && !Array.isArray(parsed));
+                    } catch (_) {
+                        valid = false;
+                    }
+                    if (valid) {
+                        prefs = sanitizePrefs(parsed, DEFAULT_PREFS);
+                    } else {
+                        localStorage.removeItem('flowguard_prefs');
+                        console.warn("Cleared corrupt flowguard_prefs");
                     }
                 }
-            } catch (_) {}
+            }
+        } catch (e) {
+            console.warn("Failed to read local preferences", e);
         }
-        
-        if (!prefs.refreshRateMs || isNaN(prefs.refreshRateMs)) {
-            prefs.refreshRateMs = 2000;
-        }
-        prefs.refreshRateMs = Math.max(1000, Math.min(prefs.refreshRateMs, 10000));
-
-        const notifEl = document.getElementById('pref-notifications');
-        if (notifEl) notifEl.checked = !!prefs.notifications;
-        const rateEl = document.getElementById('pref-refresh-rate');
-        if (rateEl) rateEl.value = prefs.refreshRateMs / 1000;
-        const rateVal = document.getElementById('pref-refresh-val');
-        if (rateVal) rateVal.innerText = (prefs.refreshRateMs / 1000) + 's';
-        const startupEl = document.getElementById('pref-startup');
-        if (startupEl) startupEl.checked = !!prefs.startup;
-        const lightEl = document.getElementById('pref-light-mode');
-        if (lightEl) lightEl.checked = !!prefs.lightMode;
-        const largeEl = document.getElementById('pref-large-text');
-        if (largeEl) largeEl.checked = !!prefs.largeText;
-        const capEl = document.getElementById('pref-data-cap');
-        if (capEl) capEl.value = prefs.dataCapGB || 0;
-    } catch (e) {
-        console.error("Failed to load preferences", e);
     }
+
+    prefs = sanitizePrefs(prefs, DEFAULT_PREFS);
+
+    const notifEl = document.getElementById('pref-notifications');
+    if (notifEl) notifEl.checked = !!prefs.notifications;
+    syncRefreshRateDisplay(Math.round(prefs.refreshRateMs / 1000));
+    const startupEl = document.getElementById('pref-startup');
+    if (startupEl) startupEl.checked = !!prefs.startup;
+    const lightEl = document.getElementById('pref-light-mode');
+    if (lightEl) lightEl.checked = !!prefs.lightMode;
+    const largeEl = document.getElementById('pref-large-text');
+    if (largeEl) largeEl.checked = !!prefs.largeText;
+    const capEl = document.getElementById('pref-data-cap');
+    if (capEl) capEl.value = prefs.dataCapGB || 0;
+
     applyDisplayPrefs(false);
 }
 
@@ -449,27 +533,23 @@ async function updatePreferences() {
     const largeEl = document.getElementById('pref-large-text');
     const capEl = document.getElementById('pref-data-cap');
 
-    if (notifEl) prefs.notifications = notifEl.checked;
-    
-    let rateSec = rateEl ? parseInt(rateEl.value) : 2;
-    if (isNaN(rateSec)) rateSec = 2;
-    rateSec = Math.max(1, Math.min(rateSec, 10));
+    if (notifEl) prefs.notifications = !!notifEl.checked;
+
+    const rateSec = syncRefreshRateDisplay(rateEl ? rateEl.value : Math.round(prefs.refreshRateMs / 1000));
     const newRateMs = rateSec * 1000;
     const rateChanged = prefs.refreshRateMs !== newRateMs;
     prefs.refreshRateMs = newRateMs;
-    const rateVal = document.getElementById('pref-refresh-val');
-    if (rateVal) rateVal.innerText = rateSec + 's';
-    
-    const newStartup = startupEl ? startupEl.checked : prefs.startup;
+
+    const newStartup = startupEl ? !!startupEl.checked : prefs.startup;
     const startupChanged = prefs.startup !== newStartup;
     prefs.startup = newStartup;
 
-    const themeChanged = prefs.lightMode !== (lightEl ? lightEl.checked : false);
-    if (lightEl) prefs.lightMode = lightEl.checked;
-    if (largeEl) prefs.largeText = largeEl.checked;
+    const themeChanged = prefs.lightMode !== (lightEl ? !!lightEl.checked : false);
+    if (lightEl) prefs.lightMode = !!lightEl.checked;
+    if (largeEl) prefs.largeText = !!largeEl.checked;
 
     let capGB = capEl ? parseFloat(capEl.value) : 0;
-    if (isNaN(capGB) || capGB < 0) capGB = 0;
+    if (!Number.isFinite(capGB) || capGB < 0) capGB = 0;
     prefs.dataCapGB = Math.min(capGB, 9999);
     if (capEl) capEl.value = prefs.dataCapGB;
 
@@ -479,35 +559,37 @@ async function updatePreferences() {
         try {
             const res = await pywebview.api.set_startup(prefs.startup);
             if (!res || !res.success) {
-                showToast(`Could not update startup setting: ${res ? res.error : 'backend unavailable'}`);
+                showToast(`Could not update startup setting: ${res ? res.error : 'backend unavailable'}`, { force: true });
                 prefs.startup = prevStartup;
                 if (startupEl) startupEl.checked = prefs.startup;
             }
         } catch (e) {
-            showToast('Could not update startup setting.');
+            showToast('Could not update startup setting.', { force: true });
             prefs.startup = prevStartup;
             if (startupEl) startupEl.checked = prefs.startup;
         }
     }
 
     try {
-        localStorage.setItem('flowguard_prefs', JSON.stringify(prefs));
+        if (typeof localStorage !== 'undefined') {
+            localStorage.setItem('flowguard_prefs', JSON.stringify(prefs));
+        }
     } catch (e) {
         console.warn("Failed to persist prefs", e);
     }
 
     try {
-        if (window.pywebview && pywebview.api && pywebview.api.save_prefs) {
+        if (typeof pywebview !== 'undefined' && pywebview?.api?.save_prefs) {
             await pywebview.api.save_prefs(prefs);
         }
     } catch (e) {
         console.warn("Failed to persist prefs to backend", e);
     }
-    
+
     applyDisplayPrefs(themeChanged);
     if (rateChanged) startPolling();
-    
-    showToast("Preferences saved.");
+
+    showToast("Preferences saved.", { force: true });
 }
 
 async function updateStats() {
@@ -665,7 +747,7 @@ function renderProcesses() {
     const userList = document.getElementById('user-process-list');
     const systemList = document.getElementById('system-process-list');
     if (!userList || !systemList) return;
-    const searchInput = document.querySelector('.search-bar input');
+    const searchInput = getProcessSearchInput();
     const query = searchInput ? (searchInput.value || '').toLowerCase().trim() : '';
 
     const filtered = activeProcesses.filter(p => {
@@ -705,7 +787,7 @@ function renderProcesses() {
             const trafficActive = ioRate > 0;
 
             html += `
-                <tr data-name="${escHtml(p.name)}" data-path="${escHtml(rawPath)}" data-pid="${escHtml(p.pid)}">
+                <tr data-name="${escHtml(p.name)}" data-path="${escHtml(rawPath)}" data-pid="${escHtml(p.pid)}" data-create-time="${escHtml(p.create_time ?? '')}">
                     <td>
                         <div class="app-info">
                             <div>
@@ -734,9 +816,9 @@ function renderProcesses() {
     systemList.innerHTML = buildHtml(systemProcs) || '<tr><td colspan="5" class="loading-cell">' +
         (query ? 'No system processes match this search.' : 'No system processes have open connections.') + '</td></tr>';
 
-    if (focusedPid) {
+    if (focusedPid && typeof CSS !== 'undefined' && typeof CSS.escape === 'function') {
         const selector = `tr[data-pid="${CSS.escape(focusedPid)}"] input[data-fw-toggle]:not([disabled])`;
-        document.querySelector(selector)?.focus({ preventScroll: true });
+        document.querySelector(selector)?.focus?.({ preventScroll: true });
     }
 }
 
@@ -763,7 +845,45 @@ async function refreshNetwork() {
     }
 }
 
+function renderFirewallWarnings(warnings) {
+    const items = Array.isArray(warnings)
+        ? warnings.map(w => String(w || '').trim()).filter(Boolean)
+        : [];
+    const containers = [
+        document.getElementById('dashboard-firewall-warnings'),
+        document.getElementById('firewall-health-warnings')
+    ];
+    containers.forEach(el => {
+        if (!el) return;
+        if (!items.length) {
+            el.classList?.add('hidden');
+            el.innerHTML = '';
+            return;
+        }
+        const listHtml = items.length === 1
+            ? `<span>${escHtml(items[0])}</span>`
+            : `<ul class="firewall-health-list">${items.map(w => `<li>${escHtml(w)}</li>`).join('')}</ul>`;
+        el.innerHTML = `<i class="fas fa-triangle-exclamation" aria-hidden="true"></i><div><strong>Firewall warning</strong><div>${listHtml}</div></div>`;
+        el.classList?.remove('hidden');
+    });
+}
+
+async function checkFirewallHealth() {
+    if (typeof pywebview === 'undefined' || !pywebview?.api?.get_firewall_health) return null;
+    try {
+        const health = await pywebview.api.get_firewall_health();
+        if (health && typeof health === 'object') {
+            renderFirewallWarnings(health.warnings || []);
+        }
+        return health;
+    } catch (e) {
+        console.error("Failed to check firewall health", e);
+        return null;
+    }
+}
+
 async function refreshFirewall() {
+    checkFirewallHealth();
     const list = document.getElementById('rules-list');
     const count = document.getElementById('dashboard-rule-count');
     if (!list && !count) return;
@@ -784,7 +904,7 @@ async function refreshFirewall() {
                     <td><span class="app-path" title="${escHtml(r.path)}">${escHtml(r.path)}</span></td>
                     <td><span class="rule-status"><i class="fas fa-ban" aria-hidden="true"></i> Blocked</span></td>
                     <td>
-                        <button class="btn btn-secondary btn-compact" data-remove-rule aria-label="Remove rule ${escHtml(r.name)}">
+                        <button type="button" class="btn btn-secondary btn-compact" data-remove-rule aria-label="Remove rule ${escHtml(r.name)}">
                             Remove
                         </button>
                     </td>
@@ -954,9 +1074,9 @@ function checkDataCap(todayTotals) {
     } catch (e) { /* localStorage unavailable */ }
 
     if (stage === 'reached') {
-        showToast(`Data cap reached (${usedGB.toFixed(2)} / ${capGB} GB today)!`);
+        showToast(`Data cap reached (${usedGB.toFixed(2)} / ${capGB} GB today)!`, { force: true });
     } else {
-        showToast(`Warning: at ${Math.round((usedGB / capGB) * 100)}% of your daily data cap.`);
+        showToast(`Warning: at ${Math.round((usedGB / capGB) * 100)}% of your daily data cap.`, { force: true });
     }
 }
 
@@ -964,17 +1084,17 @@ async function exportUsageCsv() {
     try {
         const res = await pywebview.api.export_usage_csv();
         if (!res) {
-            showToast('Failed to export CSV.');
+            showToast('Failed to export CSV.', { force: true });
             return;
         }
         if (res.canceled) return;
         if (res.success) {
-            showToast(`Exported ${res.rows} rows to ${res.path}`);
+            showToast(`Exported ${res.rows} rows to ${res.path}`, { force: true });
         } else {
-            showToast(`Export failed: ${res.error}`);
+            showToast(`Export failed: ${res.error}`, { force: true });
         }
     } catch (e) {
-        showToast('Failed to export CSV.');
+        showToast('Failed to export CSV.', { force: true });
     }
 }
 
@@ -997,16 +1117,16 @@ async function runSpeedTest() {
             const mb = escHtml(String(res.mb));
             const secs = escHtml(String(res.seconds));
             resultEl.innerHTML = `${mbps} Mbps<small>${mb} MB in ${secs}s</small>`;
-            showToast(`Download speed: ${res.mbps} Mbps`);
+            showToast(`Download speed: ${res.mbps} Mbps`, { force: true });
         } else {
             resultEl.className = 'tool-result err';
             resultEl.textContent = res.error || 'Speed test failed.';
-            showToast(`Speed test failed: ${res.error || 'Server unreachable'}`);
+            showToast(`Speed test failed: ${res.error || 'Server unreachable'}`, { force: true });
         }
     } catch (e) {
         resultEl.className = 'tool-result err';
         resultEl.textContent = 'Speed test failed.';
-        showToast('Speed test failed.');
+        showToast('Speed test failed.', { force: true });
     } finally {
         btn.disabled = false;
         btn.innerHTML = originalLabel;
@@ -1021,7 +1141,7 @@ async function runPingTest() {
     const host = (input.value || '').trim();
     
     if (!host) {
-        showToast('Enter a hostname or IP to ping.');
+        showToast('Enter a hostname or IP to ping.', { force: true });
         return;
     }
     
@@ -1042,12 +1162,12 @@ async function runPingTest() {
         } else {
             resultEl.className = 'tool-result err';
             resultEl.textContent = res.error || 'Ping failed.';
-            showToast(`Ping failed: ${res.error || 'Host unreachable'}`);
+            showToast(`Ping failed: ${res.error || 'Host unreachable'}`, { force: true });
         }
     } catch (e) {
         resultEl.className = 'tool-result err';
         resultEl.textContent = 'Ping failed.';
-        showToast('Ping failed.');
+        showToast('Ping failed.', { force: true });
     } finally {
         btn.disabled = false;
         btn.innerHTML = originalLabel;
@@ -1056,7 +1176,7 @@ async function runPingTest() {
 
 async function toggleLockdown() {
     if (!isAdmin) {
-        showToast("Administrator privileges required for Lockdown mode.");
+        showToast("Administrator privileges required for Lockdown mode.", { force: true });
         return;
     }
 
@@ -1068,14 +1188,25 @@ async function toggleLockdown() {
     
     try {
         const result = await pywebview.api.toggle_lockdown(!isLocked);
-        if (result.success) {
+        if (result && Array.isArray(result.warnings)) {
+            renderFirewallWarnings(result.warnings);
+        }
+        if (result && result.success) {
             updateLockdownUI(result.lockdown);
-            showToast(result.lockdown ? "GLOBAL LOCKDOWN ENABLED" : "Lockdown disabled.");
+            showToast(result.lockdown ? "GLOBAL LOCKDOWN ENABLED" : "Lockdown disabled.", { force: true });
+            if (Array.isArray(result.warnings) && result.warnings.length > 0) {
+                showToast(`Firewall warning: ${result.warnings[0]}`, { force: true });
+            } else if (!Array.isArray(result.warnings)) {
+                checkFirewallHealth();
+            }
         } else {
-            showToast(`Error: ${result.error}`);
+            showToast(`Error: ${result ? result.error : 'Unknown error'}`, { force: true });
+            if (result && Array.isArray(result.warnings) && result.warnings.length > 0) {
+                showToast(`Firewall warning: ${result.warnings[0]}`, { force: true });
+            }
         }
     } catch (e) {
-        showToast("Failed to toggle lockdown mode.");
+        showToast("Failed to toggle lockdown mode.", { force: true });
     } finally {
         await checkLockdownStatus();
         btn.disabled = false;
@@ -1118,7 +1249,7 @@ function updateLockdownUI(isLocked) {
 
 async function toggleFirewall(name, path, block, pid, ruleName) {
     if (!isAdmin) {
-        showToast("Administrator privileges required for firewall control.");
+        showToast("Administrator privileges required for firewall control.", { force: true });
         refreshProcesses();
         return;
     }
@@ -1131,12 +1262,12 @@ async function toggleFirewall(name, path, block, pid, ruleName) {
     try {
         const result = await pywebview.api.toggle_firewall(name, path, block, ruleName);
         if (result.success) {
-            showToast(`${name} has been ${block ? 'blocked' : 'unblocked'}.`);
+            showToast(`${name} has been ${block ? 'blocked' : 'unblocked'}.`, { force: true });
         } else {
-            showToast(`Error: ${result.error}`);
+            showToast(`Error: ${result.error}`, { force: true });
         }
     } catch (e) {
-        showToast(`Failed to communicate with backend.`);
+        showToast(`Failed to communicate with backend.`, { force: true });
     } finally {
         pendingToggles.delete(key);
         renderProcesses();
@@ -1160,8 +1291,9 @@ function debounce(fn, delay) {
     };
 }
 
-function showToast(message) {
-    if (!prefs.notifications) return;
+function showToast(message, options = {}) {
+    const force = Boolean(options && options.force);
+    if (!force && !prefs.notifications) return;
     // Queue management: if a toast is visible, queue next
     const toast = document.getElementById('toast');
     if (!toast) return;
@@ -1176,7 +1308,9 @@ function showToast(message) {
     }
     toast.textContent = message;
     toast.classList.add('show');
-    toast.setAttribute('aria-live', 'polite');
+    if (typeof toast.setAttribute === 'function') {
+        toast.setAttribute('aria-live', 'polite');
+    }
     if (toastTimeoutId) clearTimeout(toastTimeoutId);
     toastTimeoutId = setTimeout(processToastQueue, 3000);
 }
@@ -1282,14 +1416,14 @@ function renderTempFiles() {
             recent_files: 'fa-history',
             recycle_bin: 'fa-trash'
         };
-        const icon = iconMap[cat.id] || 'fa-file-alt';
+        const icon = Object.hasOwn(iconMap, cat.id) ? iconMap[cat.id] : 'fa-file-alt';
         const fileCount = Number(cat.file_count || 0).toLocaleString();
 
         html += `
-            <div class="cleaner-item ${cat.checked ? 'selected' : ''}" data-cat="${escHtml(cat.id)}" role="checkbox" aria-checked="${cat.checked ? 'true' : 'false'}" tabindex="0" title="${escHtml(cat.name)} — click to toggle">
+            <div class="cleaner-item ${cat.checked ? 'selected' : ''}" data-cat="${escHtml(cat.id)}" title="${escHtml(cat.name)} — click to toggle">
                 <div class="cleaner-item-left">
-                    <label class="checkbox-container" aria-label="${escHtml(cat.name)}">
-                        <input type="checkbox" id="chk-${escHtml(cat.id)}" ${cat.checked ? 'checked' : ''} onchange="toggleCategorySelection('${escHtml(cat.id)}', this.checked)" tabindex="-1">
+                    <label class="checkbox-container">
+                        <input type="checkbox" id="chk-${escHtml(cat.id)}" ${cat.checked ? 'checked' : ''} data-cleaner-toggle aria-label="${escHtml(cat.name)}">
                         <span class="checkbox-checkmark"></span>
                     </label>
                     <div class="cleaner-item-info">
@@ -1303,27 +1437,6 @@ function renderTempFiles() {
     });
 
     listContainer.innerHTML = html;
-    // Whole-row click toggles (except direct checkbox clicks which already fire).
-    listContainer.querySelectorAll('.cleaner-item').forEach(row => {
-        const toggle = () => {
-            const id = row.dataset.cat;
-            const box = row.querySelector('input[type="checkbox"]');
-            if (box) {
-                box.checked = !box.checked;
-                toggleCategorySelection(id, box.checked);
-            }
-        };
-        row.addEventListener('click', (e) => {
-            if (e.target.closest('input[type="checkbox"], label')) return;
-            toggle();
-        });
-        row.addEventListener('keydown', (e) => {
-            if (e.key === 'Enter' || e.key === ' ') {
-                e.preventDefault();
-                toggle();
-            }
-        });
-    });
     updateEstimatedCleanSize();
 }
 
@@ -1336,16 +1449,22 @@ function toggleSelectAllCleaner(btn) {
 }
 
 function toggleCategorySelection(catId, checked) {
+    const isChecked = !!checked;
     const cat = tempFilesCategories.find(c => c.id === catId);
     if (cat) {
-        cat.checked = checked;
+        cat.checked = isChecked;
     }
-    const row = document.querySelector(`.cleaner-item[data-cat="${CSS.escape(catId)}"]`);
-    if (row) {
-        row.classList.toggle('selected', !!checked);
-        row.setAttribute('aria-checked', checked ? 'true' : 'false');
-        const box = row.querySelector('input[type="checkbox"]');
-        if (box && box.checked !== !!checked) box.checked = !!checked;
+    const listContainer = document.getElementById('cleaner-list');
+    const rows = typeof listContainer?.querySelectorAll === 'function'
+        ? listContainer.querySelectorAll('.cleaner-item')
+        : [];
+    for (const row of rows) {
+        if (row.dataset?.cat === catId) {
+            row.classList.toggle('selected', isChecked);
+            const box = row.querySelector('input[type="checkbox"]');
+            if (box && box.checked !== isChecked) box.checked = isChecked;
+            break;
+        }
     }
     updateEstimatedCleanSize();
 }
@@ -1398,16 +1517,16 @@ async function cleanTempFiles() {
     try {
         const result = await pywebview.api.clean_temp_files(selectedIds);
         if (result.success || result.partial_success) {
-            showToast(`Freed ${formatBytes(result.freed_bytes)}! Cleaned ${result.deleted_files} files.`);
+            showToast(`Freed ${formatBytes(result.freed_bytes)}! Cleaned ${result.deleted_files} files.`, { force: true });
             if (result.errors && result.errors.length) {
-                showToast(`Some files could not be deleted: ${result.errors[0]}`);
+                showToast(`Some files could not be deleted: ${result.errors[0]}`, { force: true });
             }
             await scanTempFiles();
         } else {
-            showToast(result.errors && result.errors.length ? `Cleanup failed: ${result.errors[0]}` : 'Failed to clean files.');
+            showToast(result.errors && result.errors.length ? `Cleanup failed: ${result.errors[0]}` : 'Failed to clean files.', { force: true });
         }
     } catch (e) {
-        showToast('Error communicating with optimizer backend.');
+        showToast('Error communicating with optimizer backend.', { force: true });
     } finally {
         isCleaning = false;
         setCleanerProgress(false);
@@ -1491,7 +1610,7 @@ function renderRunningProcesses() {
         const titlePath = escHtml(rawPath || 'N/A');
 
         html += `
-            <tr data-path="${escHtml(rawPath)}" data-pid="${escHtml(p.pid)}">
+            <tr data-name="${escHtml(p.name)}" data-path="${escHtml(rawPath)}" data-pid="${escHtml(p.pid)}" data-create-time="${escHtml(p.create_time ?? '')}">
                 <td>
                     <div class="app-info">
                         <div>
@@ -1503,7 +1622,7 @@ function renderRunningProcesses() {
                 <td><span class="data-mono">${escHtml(p.pid)}</span></td>
                 <td><span class="memory-badge ${escHtml(ramClass)}">${escHtml(p.memory_mb)} MB</span></td>
                 <td class="mem-row-action">
-                    <button class="btn-end-task" data-end-task="${escHtml(p.pid)}" ${isSystemProcess ? 'disabled' : ''} title="${isSystemProcess ? 'Protected system process' : `End ${escHtml(p.name)} (PID ${escHtml(p.pid)})`}" aria-label="${isSystemProcess ? `Protected system process ${escHtml(p.name)}` : `End task ${escHtml(p.name)}`}"><i class="fas fa-times" aria-hidden="true"></i></button>
+                    <button type="button" class="btn-end-task" data-end-task="${escHtml(p.pid)}" ${isSystemProcess ? 'disabled' : ''} title="${isSystemProcess ? 'Protected system process' : `End ${escHtml(p.name)} (PID ${escHtml(p.pid)})`}" aria-label="${isSystemProcess ? `Protected system process ${escHtml(p.name)}` : `End task ${escHtml(p.name)}`}"><i class="fas fa-times" aria-hidden="true"></i></button>
                 </td>
             </tr>
         `;
@@ -1512,58 +1631,54 @@ function renderRunningProcesses() {
     list.innerHTML = html;
 }
 
-// Per-row end-task buttons (delegated; rows re-render often).
-document.getElementById('running-procs-list')?.addEventListener('click', (e) => {
-    const btn = e.target.closest('[data-end-task]');
-    if (!btn || btn.disabled) return;
-    e.stopPropagation();
-    const pid = parseInt(btn.dataset.endTask, 10);
-    if (!pid || isNaN(pid)) return;
-    confirmEndTask(pid);
-});
-
-async function confirmEndTask(pid) {
+async function confirmEndTask(pid, rowName = null, rowCreateTime = null) {
     const proc = (runningProcessesList || []).find(p => Number(p.pid) === Number(pid));
-    const name = proc ? (proc.name || `PID ${pid}`) : `PID ${pid}`;
+    const expectedName = (proc && proc.name) ? proc.name : (rowName || null);
+    const displayName = expectedName || `PID ${pid}`;
     const isSys = proc ? !!proc.is_system : false;
     if (isSys) {
-        showToast(`'${name}' is a protected system process.`);
+        showToast(`'${displayName}' is a protected system process.`, { force: true });
         return;
     }
+    const rawCt = (proc && proc.create_time !== undefined && proc.create_time !== null && proc.create_time !== '')
+        ? proc.create_time
+        : rowCreateTime;
+    const parsedCt = (rawCt !== undefined && rawCt !== null && rawCt !== '') ? Number(rawCt) : NaN;
+    const expectedCreateTime = Number.isFinite(parsedCt) ? parsedCt : null;
+
     showModal('End Task', `
         <p class="modal-copy">
-            End <strong>${escHtml(name)}</strong>
+            End <strong>${escHtml(displayName)}</strong>
             (PID ${escHtml(pid)})? Unsaved work in that process may be lost.
         </p>
         <div class="modal-actions">
-            <button class="btn btn-secondary" onclick="hideModal()">Cancel</button>
-            <button class="btn btn-danger" id="confirm-end-task-btn">End Task</button>
+            <button type="button" class="btn btn-secondary" data-modal-close>Cancel</button>
+            <button type="button" class="btn btn-danger" id="confirm-end-task-btn">End Task</button>
         </div>`);
     document.getElementById('confirm-end-task-btn')?.addEventListener('click', async () => {
         hideModal();
         try {
-            const res = await pywebview.api.kill_process(pid);
-            showToast(res.success ? 'Process ended.' : `Error: ${res.error}`);
+            const res = await pywebview.api.kill_process(pid, expectedName, expectedCreateTime);
+            showToast(res.success ? 'Process ended.' : `Error: ${res.error}`, { force: true });
             refreshRunningProcesses();
             refreshProcesses();
         } catch (err) {
-            showToast('Failed to end process.');
+            showToast('Failed to end process.', { force: true });
         }
     });
 }
 
-// Debounced input handler for process search
-document.getElementById('proc-search')?.addEventListener('input', debounce(renderRunningProcesses, 150));
-
 // ── Context Menu Logic ──
 let activeContextPath = null;
 let activeContextPid = null;
+let activeContextName = null;
+let activeContextCreateTime = null;
 let endTaskArmed = false;
 let endTaskArmTimer = null;
 let contextMenuOpener = null;
 const contextMenu = document.getElementById('context-menu');
 
-function showProcessContextMenu(e, path, pid) {
+function showProcessContextMenu(e, path, pid, name, createTime) {
     if (!contextMenu || (!path && !pid)) return;
     e.preventDefault();
     if (contextMenu.getAttribute('aria-hidden') === 'true') {
@@ -1572,6 +1687,16 @@ function showProcessContextMenu(e, path, pid) {
     activeContextPath = path || null;
     activeContextPid = pid ? parseInt(pid, 10) : null;
     if (activeContextPid !== null && isNaN(activeContextPid)) activeContextPid = null;
+    const fallbackProc = activeContextPid !== null
+        ? ((activeProcesses || []).find(p => Number(p.pid) === activeContextPid) ||
+            (runningProcessesList || []).find(p => Number(p.pid) === activeContextPid))
+        : null;
+    activeContextName = name || fallbackProc?.name || null;
+    const rawCt = (createTime !== undefined && createTime !== null && createTime !== '')
+        ? createTime
+        : fallbackProc?.create_time;
+    const parsedCt = (rawCt !== undefined && rawCt !== null && rawCt !== '') ? Number(rawCt) : NaN;
+    activeContextCreateTime = Number.isFinite(parsedCt) ? parsedCt : null;
 
     endTaskArmed = false;
     if (endTaskArmTimer) clearTimeout(endTaskArmTimer);
@@ -1604,7 +1729,7 @@ function showProcessContextMenu(e, path, pid) {
     contextMenu.style.left = x + 'px';
     contextMenu.style.top = y + 'px';
     contextMenu.setAttribute('aria-hidden', 'false');
-    contextMenu.querySelector('[role="menuitem"]:not([style*="display: none"])')?.focus();
+    contextMenu.querySelector('[role="menuitem"]:not([style*="display: none"])')?.focus?.();
 }
 
 function hideContextMenu(restoreFocus = false) {
@@ -1613,117 +1738,16 @@ function hideContextMenu(restoreFocus = false) {
         contextMenu.setAttribute('aria-hidden', 'true');
         activeContextPath = null;
         activeContextPid = null;
+        activeContextName = null;
+        activeContextCreateTime = null;
         endTaskArmed = false;
         if (endTaskArmTimer) clearTimeout(endTaskArmTimer);
         const endLabel = document.getElementById('ctx-end-task-label');
         if (endLabel) endLabel.textContent = 'End Task';
-        if (restoreFocus) contextMenuOpener?.focus({ preventScroll: true });
+        if (restoreFocus) contextMenuOpener?.focus?.({ preventScroll: true });
         contextMenuOpener = null;
     }
 }
-
-contextMenu?.addEventListener('keydown', (e) => {
-    const items = [...contextMenu.querySelectorAll('[role="menuitem"]')]
-        .filter(item => item.style.display !== 'none');
-    if (!items.length) return;
-    const index = items.indexOf(document.activeElement);
-    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-        e.preventDefault();
-        const offset = e.key === 'ArrowDown' ? 1 : -1;
-        items[(index + offset + items.length) % items.length].focus();
-    } else if (e.key === 'Home' || e.key === 'End') {
-        e.preventDefault();
-        items[e.key === 'Home' ? 0 : items.length - 1].focus();
-    } else if (e.key === 'Enter' || e.key === ' ') {
-        e.preventDefault();
-        items[index]?.click();
-    } else if (e.key === 'Tab') {
-        hideContextMenu(true);
-    }
-});
-
-document.addEventListener('click', () => hideContextMenu());
-document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') {
-        hideContextMenu(true);
-        hideModal();
-    }
-});
-
-document.getElementById('ctx-open-location')?.addEventListener('click', async () => {
-    const pathToOpen = activeContextPath;
-    hideContextMenu(true);
-    if (pathToOpen) {
-        try {
-            const res = await pywebview.api.open_file_location(pathToOpen);
-            if (!res.success) {
-                showToast("Failed to open location: " + res.error);
-            }
-        } catch (err) {
-            console.error(err);
-        }
-    }
-});
-
-document.getElementById('ctx-end-task')?.addEventListener('click', async (e) => {
-    if (!activeContextPid) return;
-    if (!endTaskArmed) {
-        e.stopPropagation();
-        endTaskArmed = true;
-        const label = document.getElementById('ctx-end-task-label');
-        if (label) label.textContent = 'Click again to confirm';
-        if (endTaskArmTimer) clearTimeout(endTaskArmTimer);
-        endTaskArmTimer = setTimeout(() => {
-            endTaskArmed = false;
-            if (label) label.textContent = 'End Task';
-        }, 3000);
-        return;
-    }
-    const pidToKill = activeContextPid;
-    hideContextMenu(true);
-    try {
-        const res = await pywebview.api.kill_process(pidToKill);
-        showToast(res.success ? "Process ended." : `Error: ${res.error}`);
-        refreshProcesses();
-        refreshRunningProcesses();
-    } catch (err) {
-        showToast("Failed to end process.");
-    }
-});
-
-document.getElementById('ctx-view-connections')?.addEventListener('click', async () => {
-    if (!activeContextPid) return;
-    const pidForConn = activeContextPid;
-    hideContextMenu(true);
-    try {
-        const res = await pywebview.api.get_process_connections(pidForConn);
-        if (!res.success) {
-            showModal('Connections', `<div class="conn-summary text-danger">${escHtml(res.error)}</div>`);
-            return;
-        }
-        let rows = '';
-        (res.connections || []).forEach(c => {
-            rows += `
-                <tr>
-                    <td><strong>${escHtml(c.proto)}</strong></td>
-                    <td><span class="data-mono">${escHtml(c.local)}</span></td>
-                    <td><span class="data-mono">${escHtml(c.remote)}</span></td>
-                    <td>${escHtml(c.status)}</td>
-                </tr>
-            `;
-        });
-        const connCount = (res.connections || []).length;
-        const table = `
-            <div class="conn-summary">${connCount} connection(s) &middot; PID ${escHtml(pidForConn)}</div>
-            <table class="process-table">
-                <thead><tr><th scope="col">Protocol</th><th scope="col">Local Address</th><th scope="col">Remote Address</th><th scope="col">Status</th></tr></thead>
-                <tbody>${rows || '<tr><td colspan="4" class="loading-cell">No active connections.</td></tr>'}</tbody>
-            </table>`;
-        showModal(`Connections — ${res.name || ''}`, table);
-    } catch (err) {
-        showToast("Failed to fetch connections.");
-    }
-});
 
 // ── Modal Logic ──
 const modalOverlay = document.getElementById('modal-overlay');
@@ -1737,49 +1761,235 @@ function showModal(title, bodyHtml) {
     if (titleEl) titleEl.textContent = title;
     if (bodyEl) bodyEl.innerHTML = bodyHtml;
     modalOverlay.classList.remove('hidden');
-    document.getElementById('modal-close')?.focus();
+    document.getElementById('modal-close')?.focus?.();
 }
 
 function hideModal() {
     if (!modalOverlay || modalOverlay.classList.contains('hidden')) return;
     modalOverlay.classList.add('hidden');
-    const restoreTarget = modalOpener?.getClientRects().length ? modalOpener : document.getElementById('main-content');
-    restoreTarget?.focus({ preventScroll: true });
+    const restoreTarget = modalOpener?.getClientRects?.().length ? modalOpener : document.getElementById('main-content');
+    restoreTarget?.focus?.({ preventScroll: true });
     modalOpener = null;
 }
 
-document.getElementById('modal-close')?.addEventListener('click', hideModal);
-modalOverlay?.addEventListener('click', (e) => {
-    if (e.target === modalOverlay) hideModal();
-});
-modalOverlay?.addEventListener('keydown', (e) => {
-    if (e.key !== 'Tab') return;
-    const focusable = [...modalOverlay.querySelectorAll('button:not([disabled]), a[href], [tabindex="0"]')];
-    const first = focusable[0];
-    const last = focusable[focusable.length - 1];
-    if (e.shiftKey && document.activeElement === first) {
-        e.preventDefault();
-        last?.focus();
-    } else if (!e.shiftKey && document.activeElement === last) {
-        e.preventDefault();
-        first?.focus();
-    }
-});
+function attachStaticHandlers() {
+    bindOnce('lockdown-btn', 'click', toggleLockdown);
+    bindOnce('btn-refresh-processes', 'click', refreshProcesses);
+    bindOnce('btn-refresh-firewall', 'click', refreshFirewall);
+    bindOnce('btn-export-usage', 'click', exportUsageCsv);
+    bindOnce('btn-speed-test', 'click', runSpeedTest);
+    bindOnce('btn-ping', 'click', runPingTest);
+    bindOnce('btn-refresh-network', 'click', refreshNetwork);
+    bindOnce('btn-select-all', 'click', (e) => toggleSelectAllCleaner(e.currentTarget));
+    bindOnce('btn-scan', 'click', scanTempFiles);
+    bindOnce('btn-clean', 'click', cleanTempFiles);
+    bindOnce('btn-mem-refresh', 'click', refreshRunningProcesses);
+
+    [
+        'pref-light-mode',
+        'pref-large-text',
+        'pref-notifications',
+        'pref-data-cap',
+        'pref-startup',
+        'pref-refresh-rate'
+    ].forEach(id => bindOnce(id, 'change', updatePreferences, 'change:prefs'));
+
+    bindOnce('pref-refresh-rate', 'input', (e) => {
+        syncRefreshRateDisplay(e.target.value);
+    }, 'input:refresh-rate');
+
+    bindOnce(getProcessSearchInput(), 'input', debounce(renderProcesses, 150), 'input:process-search');
+    bindOnce('proc-search', 'input', debounce(renderRunningProcesses, 150), 'input:proc-search');
+    bindOnce('ping-input', 'keydown', (e) => {
+        if (e.key === 'Enter') {
+            e.preventDefault();
+            runPingTest();
+        }
+    }, 'keydown:ping');
+
+    bindOnce('cleaner-list', 'change', (e) => {
+        const box = e.target?.closest?.('input[type="checkbox"][data-cleaner-toggle]');
+        if (!box) return;
+        const row = box.closest('.cleaner-item');
+        if (!row) return;
+        toggleCategorySelection(row.dataset.cat, box.checked);
+    }, 'change:cleaner');
+
+    bindOnce('cleaner-list', 'click', (e) => {
+        if (e.target?.closest?.('input[type="checkbox"], label')) return;
+        const row = e.target?.closest?.('.cleaner-item');
+        if (!row) return;
+        const box = row.querySelector('input[type="checkbox"][data-cleaner-toggle]');
+        if (!box) return;
+        box.checked = !box.checked;
+        toggleCategorySelection(row.dataset.cat, box.checked);
+    }, 'click:cleaner');
+
+    bindOnce('running-procs-list', 'click', (e) => {
+        const btn = e.target?.closest?.('[data-end-task]');
+        if (!btn || btn.disabled) return;
+        e.stopPropagation();
+        const pid = parseInt(btn.dataset.endTask, 10);
+        if (!pid || isNaN(pid)) return;
+        const row = btn.closest('tr');
+        confirmEndTask(pid, row?.dataset?.name, row?.dataset?.createTime);
+    }, 'click:end-task');
+
+    bindOnce(contextMenu, 'keydown', (e) => {
+        const items = [...contextMenu.querySelectorAll('[role="menuitem"]')]
+            .filter(item => item.style.display !== 'none');
+        if (!items.length) return;
+        const index = items.indexOf(document.activeElement);
+        if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+            e.preventDefault();
+            const offset = e.key === 'ArrowDown' ? 1 : -1;
+            items[(index + offset + items.length) % items.length].focus();
+        } else if (e.key === 'Home' || e.key === 'End') {
+            e.preventDefault();
+            items[e.key === 'Home' ? 0 : items.length - 1].focus();
+        } else if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            items[index]?.click();
+        } else if (e.key === 'Tab') {
+            hideContextMenu(true);
+        }
+    }, 'keydown:context-menu');
+
+    bindOnce(document, 'click', () => hideContextMenu(), 'doc:click');
+    bindOnce(document, 'keydown', (e) => {
+        if (e.key === 'Escape') {
+            hideContextMenu(true);
+            hideModal();
+        }
+    }, 'doc:keydown');
+    bindOnce(document, 'visibilitychange', () => {
+        if (!document.hidden) {
+            updateStats();
+            refreshProcesses();
+        }
+    }, 'doc:visibilitychange');
+
+    bindOnce('ctx-open-location', 'click', async () => {
+        const pathToOpen = activeContextPath;
+        hideContextMenu(true);
+        if (pathToOpen) {
+            try {
+                const res = await pywebview.api.open_file_location(pathToOpen);
+                if (!res.success) {
+                    showToast("Failed to open location: " + res.error, { force: true });
+                }
+            } catch (err) {
+                console.error(err);
+            }
+        }
+    });
+
+    bindOnce('ctx-end-task', 'click', async (e) => {
+        if (!activeContextPid) return;
+        if (!endTaskArmed) {
+            e.stopPropagation();
+            endTaskArmed = true;
+            const label = document.getElementById('ctx-end-task-label');
+            if (label) label.textContent = 'Click again to confirm';
+            if (endTaskArmTimer) clearTimeout(endTaskArmTimer);
+            endTaskArmTimer = setTimeout(() => {
+                endTaskArmed = false;
+                if (label) label.textContent = 'End Task';
+            }, 3000);
+            return;
+        }
+        const pidToKill = activeContextPid;
+        const nameToKill = activeContextName;
+        const createTimeToKill = activeContextCreateTime;
+        hideContextMenu(true);
+        try {
+            const res = await pywebview.api.kill_process(pidToKill, nameToKill, createTimeToKill);
+            showToast(res.success ? "Process ended." : `Error: ${res.error}`, { force: true });
+            refreshProcesses();
+            refreshRunningProcesses();
+        } catch (err) {
+            showToast("Failed to end process.", { force: true });
+        }
+    });
+
+    bindOnce('ctx-view-connections', 'click', async () => {
+        if (!activeContextPid) return;
+        const pidForConn = activeContextPid;
+        hideContextMenu(true);
+        try {
+            const res = await pywebview.api.get_process_connections(pidForConn);
+            if (!res.success) {
+                showModal('Connections', `<div class="conn-summary text-danger">${escHtml(res.error)}</div>`);
+                return;
+            }
+            let rows = '';
+            (res.connections || []).forEach(c => {
+                rows += `
+                    <tr>
+                        <td><strong>${escHtml(c.proto)}</strong></td>
+                        <td><span class="data-mono">${escHtml(c.local)}</span></td>
+                        <td><span class="data-mono">${escHtml(c.remote)}</span></td>
+                        <td>${escHtml(c.status)}</td>
+                    </tr>
+                `;
+            });
+            const connCount = (res.connections || []).length;
+            const table = `
+                <div class="conn-summary">${connCount} connection(s) &middot; PID ${escHtml(pidForConn)}</div>
+                <table class="process-table">
+                    <thead><tr><th scope="col">Protocol</th><th scope="col">Local Address</th><th scope="col">Remote Address</th><th scope="col">Status</th></tr></thead>
+                    <tbody>${rows || '<tr><td colspan="4" class="loading-cell">No active connections.</td></tr>'}</tbody>
+                </table>`;
+            showModal(`Connections — ${res.name || ''}`, table);
+        } catch (err) {
+            showToast("Failed to fetch connections.", { force: true });
+        }
+    });
+
+    bindOnce('modal-close', 'click', hideModal);
+    bindOnce(modalOverlay, 'click', (e) => {
+        if (e.target === modalOverlay || e.target?.closest?.('[data-modal-close]')) {
+            hideModal();
+        }
+    }, 'click:modal-overlay');
+    bindOnce(modalOverlay, 'keydown', (e) => {
+        if (e.key !== 'Tab') return;
+        const focusable = [...modalOverlay.querySelectorAll('button:not([disabled]), a[href], [tabindex="0"]')];
+        const first = focusable[0];
+        const last = focusable[focusable.length - 1];
+        if (e.shiftKey && document.activeElement === first) {
+            e.preventDefault();
+            last?.focus();
+        } else if (!e.shiftKey && document.activeElement === last) {
+            e.preventDefault();
+            first?.focus();
+        }
+    }, 'keydown:modal-overlay');
+}
 
 // ── First-Run Welcome ──
 function maybeShowWelcome() {
     const WELCOME_VERSION = '1.2';
+    let seen = prefs.welcomeVersion;
+    if (!seen) {
+        try {
+            if (typeof localStorage !== 'undefined') {
+                seen = localStorage.getItem('flowguard_welcomed');
+            }
+        } catch (_) {}
+    }
+    if (seen === WELCOME_VERSION) return;
+    prefs.welcomeVersion = WELCOME_VERSION;
     try {
-        const seen = localStorage.getItem('flowguard_welcomed') || prefs.welcomeVersion;
-        if (seen === WELCOME_VERSION) return;
-        localStorage.setItem('flowguard_welcomed', WELCOME_VERSION);
-        prefs.welcomeVersion = WELCOME_VERSION;
-        if (window.pywebview && pywebview.api && pywebview.api.save_prefs) {
+        if (typeof localStorage !== 'undefined') {
+            localStorage.setItem('flowguard_welcomed', WELCOME_VERSION);
+        }
+    } catch (_) {}
+    try {
+        if (typeof pywebview !== 'undefined' && pywebview?.api?.save_prefs) {
             pywebview.api.save_prefs({ welcomeVersion: WELCOME_VERSION });
         }
-    } catch (e) {
-        return;
-    }
+    } catch (_) {}
     const html = `
         <div class="welcome-steps">
             <div class="welcome-step">
@@ -1819,8 +2029,12 @@ function maybeShowWelcome() {
             </div>
         </div>
         <div class="modal-actions">
-            <button class="btn btn-primary" onclick="hideModal()">Got it</button>
+            <button type="button" class="btn btn-primary" data-modal-close>Got it</button>
         </div>`;
     showModal('Welcome to FlowGuard', html);
+}
+
+if (document.readyState !== 'loading') {
+    attachStaticHandlers();
 }
 

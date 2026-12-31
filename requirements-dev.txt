@@ -1,5 +1,5 @@
 # FlowGuard Development Dependencies
 -r requirements.txt
 pyinstaller==6.10.0
-pytest>=8.0.0
-flake8>=7.0.0
+pytest==8.4.2
+flake8==7.1.1

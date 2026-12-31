@@ -30,17 +30,17 @@ Whether you want to monitor bandwidth consumption, block abusive background proc
 
 - **Live Traffic Dashboard**: Real-time upload and download bandwidth charts powered by offline-bundled Chart.js.
 - **Per-Application Traffic**: Track instantaneous transfer rates for active network applications with clickable column sorting.
-- **Application Firewall Control**: Block or unblock internet access for individual applications with a single toggle. Integrates directly with Windows Defender Firewall rules.
-- **Global Lockdown Mode**: Cut all outbound/inbound network traffic with one click during emergencies. Restores automatically across restarts.
-- **Process Inspection & Control**: Right-click any running process to view live remote socket connections (IPs/ports), locate its executable on disk, or terminate unresponsive tasks.
+- **Application Firewall Control**: Block or unblock network access for individual applications with a single toggle. Creates both **outbound and inbound** Windows Defender Firewall rules bound to the canonical executable path (protecting core system services such as `svchost.exe`).
+- **Global Lockdown Mode**: Apply persistent outbound and inbound Windows Defender Firewall block rules (`FlowGuard_Lockdown_Out` and `FlowGuard_Lockdown_In`) across all profiles with one click during emergencies, with firewall profile/GPO health diagnostics and `--reset-lockdown` CLI recovery.
+- **Process Inspection & Control**: Right-click any running process to view live remote socket connections (IPs/ports), locate its executable on disk, or terminate unresponsive tasks (with PID-reuse protection via process name and creation time checks).
 - **Bandwidth Usage Analytics**: Inspect daily totals (Today, Last 7 Days, Last 30 Days), visualize usage history, export records to CSV, and set customizable daily data-cap alerts.
 - **Network Tools**:
-  - **Speed Test**: Measure your actual download throughput against reliable regional CDN test endpoints.
+  - **Speed Test**: Measure your actual download throughput against regional HTTPS CDN test endpoints with redirect/SSRF validation.
   - **Ping Tool**: Measure latency, packet loss, and jitter with locale-independent output parsing.
-  - **Subnet Device Scanner**: Discover local network devices via ARP sweep.
-- **System Optimizer**: Scan and clean junk files and caches from Google Chrome, Microsoft Edge, Mozilla Firefox, Brave, Opera, Vivaldi, DirectX shader caches, and Windows temporary folders.
+  - **Subnet Device Scanner**: Discover local network devices via ARP/neighbor sweep.
+- **System Optimizer**: Scan and clean junk files and caches from Google Chrome, Microsoft Edge, Mozilla Firefox, Brave, Opera, Vivaldi, DirectX shader caches, and Windows temporary folders with fail-closed symlink/junction protection.
 - **Accessibility & Themes**: Built-in Dark and Light themes, high-contrast accessibility mode, configurable polling intervals, and Windows startup toggle.
-- **Zero-Install Standalone Executable**: Compile into a single, self-contained `.exe` with automatic UAC elevation.
+- **Zero-Install Standalone Executable**: Compile into a single self-contained `.exe` with UAC elevation and SHA-256 verification, or build a hardened `--onedir` / `--as-invoker` package.
 
 ---
 
@@ -50,19 +50,21 @@ Whether you want to monitor bandwidth consumption, block abusive background proc
 flowchart TD
     subgraph Frontend ["Desktop UI (PyWebView Engine)"]
         UI["index.html + style.css"]
-        JS["script.js"]
+        JS["script.js (CSP-compliant DOM + Event Listeners)"]
         CHART["chart.umd.min.js (Offline Chart.js)"]
     end
 
     subgraph Backend ["Python 3 Core (app.py)"]
-        API["Api Bridge (pywebview.js_api)"]
+        HTTP["Localhost Tokenized HTTP Server (127.0.0.1:ephemeral/token)"]
+        API["JsBridge Allowlist -> Api"]
         MON["psutil Network & Process Monitor"]
         FW["Windows Defender Firewall Manager (netsh)"]
         DB["SQLite Storage (%APPDATA%/FlowGuard/flowguard.db)"]
         SYS["System Cache & ARP Scanner"]
     end
 
-    JS <-->|"JSON-RPC Bridge"| API
+    UI <-->|"Allowlisted Assets + CSP"| HTTP
+    JS <-->|"Origin-Verified JSON-RPC Bridge"| API
     API --> MON
     API --> FW
     API --> DB
@@ -74,7 +76,8 @@ flowchart TD
 ## Prerequisites
 
 - **Operating System**: Windows 10 or Windows 11 (64-bit recommended).
-- **Python**: Version 3.8 or newer (tested on Python 3.10, 3.11, and 3.12).
+- **Python**: Version 3.8 or newer (CI tested on Python 3.10, 3.11, and 3.12).
+- **Node.js**: Version 20 or newer (optional; required for running frontend JavaScript syntax and unit tests).
 - **Permissions**: **Administrator Privileges** (required to manage Windows Defender Firewall rules and inspect system sockets).
 
 ---
@@ -109,35 +112,64 @@ flowchart TD
 
 ## Building the Standalone Executable
 
-FlowGuard includes an automated build script using PyInstaller that packages the Python runtime, PyWebView interface, and all assets into a single executable with UAC elevation:
+FlowGuard includes an automated build script using PyInstaller that packages the Python runtime, PyWebView interface, and runtime assets (`index.html`, `style.css`, `script.js`, `chart.umd.min.js`, and optional `icon.ico`) without UPX packing (`--noupx`):
 
 ```bash
-# 1. Install development dependencies
+# 1. Install pinned build and development dependencies
 pip install -r requirements-dev.txt
 
-# 2. Run the build script
+# 2. Run the default build script (--onefile + --uac-admin)
 python build_exe.py
 ```
 
-The compiled binary will be placed at:
+By default, the compiled binary and its SHA-256 checksum are written to:
 ```text
 dist/FlowGuard.exe
+dist/FlowGuard.exe.sha256
 ```
 
-When launched, `FlowGuard.exe` will automatically trigger Windows User Account Control (UAC) to request the administrative privileges needed for firewall rule creation.
+When launched, the default `FlowGuard.exe` triggers Windows User Account Control (UAC) to request the administrative privileges needed for firewall rule creation.
+
+### Build Options
+
+- **`--onedir`**: Build an extracted directory bundle (`dist/FlowGuard/FlowGuard.exe`) instead of a single-file binary. This avoids runtime extraction to `%TEMP%\_MEIxxxxx` and is recommended when deploying into an administrator-protected directory such as `C:\Program Files\FlowGuard`.
+- **`--as-invoker`**: Omit the `--uac-admin` manifest so the built executable runs at the caller's privilege level instead of prompting for UAC on launch (note that firewall changes and privileged socket inspection still require elevation).
+- **`--auto-install`**: Automatically run `pip install pyinstaller==6.10.0` if PyInstaller is missing (disabled by default; install dependencies explicitly via `pip install -r requirements-dev.txt`).
+
+```bash
+# Example: hardened directory bundle without automatic UAC manifest
+python build_exe.py --onedir --as-invoker
+```
+
+### Checksum Verification & Optional Authenticode Signing
+
+Every build generates a companion `.sha256` file alongside the executable:
+```powershell
+Get-FileHash dist\FlowGuard.exe -Algorithm SHA256
+```
+
+To Authenticode-sign the binary before checksum generation on Windows, configure `FLOWGUARD_SIGN_CERT` (path to a `.pfx`/`.p12` file or a 40-character SHA-1 certificate thumbprint) and ensure `signtool.exe` is available (optionally setting `FLOWGUARD_SIGN_PASSWORD`, `FLOWGUARD_TIMESTAMP_URL`, or `FLOWGUARD_SIGNTOOL`).
 
 ---
 
 ## Running Automated Tests
 
-FlowGuard includes unit tests covering database schema migrations, API input validation, cache scanning, and build assets:
+FlowGuard includes Python backend/regression unit tests, linting, and JavaScript frontend unit tests:
 
 ```bash
-# Run tests using unittest
-python -m unittest discover tests
+# Validate Python syntax
+python -m py_compile app.py build_exe.py
 
-# Or using pytest
+# Lint Python code
+python -m flake8 app.py build_exe.py tests --max-line-length=120
+
+# Run Python unit tests using unittest (or pytest)
+python -m unittest discover -s tests -p "test_*.py"
 pytest tests
+
+# Validate JavaScript syntax and run frontend unit tests
+node --check script.js
+node --test tests/test_script.cjs
 ```
 
 ---
@@ -152,22 +184,24 @@ FlowGuard/
 │   │   ├── feature_request.md
 │   │   └── config.yml
 │   ├── workflows/
-│   │   ├── ci.yml                 # Automated Python syntax and unit tests
-│   │   └── build.yml              # Automated Windows .exe compilation & release
+│   │   ├── ci.yml                 # Automated Python/JS syntax, lint, and unit tests
+│   │   └── build.yml              # Pre-build tests, Windows .exe build, provenance & release
 │   └── pull_request_template.md
 ├── tests/
 │   ├── __init__.py
-│   └── test_flowguard.py          # Unit test suite
-├── app.py                         # Python backend & PyWebView API bridge
-├── build_exe.py                   # Automated PyInstaller build script
+│   ├── test_flowguard.py          # Core backend and API unit test suite
+│   ├── test_review_regressions.py # Regression and security hardening test suite
+│   └── test_script.cjs            # Frontend JavaScript unit tests (Node test runner)
+├── app.py                         # Python backend, HTTP asset server & JsBridge
+├── build_exe.py                   # Hardened PyInstaller build & checksum script
 ├── chart.umd.min.js               # Offline Chart.js bundle
 ├── icon.ico                       # Executable and window icon
-├── index.html                     # Frontend single-page layout
-├── logo.png                       # FlowGuard branding asset
+├── index.html                     # Frontend single-page layout (CSP-hardened)
+├── logo.png                       # README branding asset (not bundled at runtime)
 ├── script.js                      # Frontend application logic
 ├── style.css                      # Modern dark/light stylesheet
-├── requirements.txt               # Production Python dependencies
-├── requirements-dev.txt           # Build and development dependencies
+├── requirements.txt               # Pinned production Python dependencies
+├── requirements-dev.txt           # Pinned build and development dependencies
 ├── .gitattributes                 # Cross-platform LF line ending normalization
 ├── .gitignore                     # Git ignore rules for builds, caches, and DBs
 ├── CONTRIBUTING.md                # Contribution guidelines
@@ -180,7 +214,7 @@ FlowGuard/
 
 ## Data & Configuration Storage
 
-FlowGuard stores all persistent user data in the Windows roaming profile:
+FlowGuard stores persistent user data in the Windows roaming profile:
 
 ```text
 %APPDATA%\FlowGuard\flowguard.db
@@ -192,9 +226,14 @@ This ensures write stability across standard installs (`C:\Program Files`), main
 
 ## Security & Privacy
 
-- **Local-Only**: FlowGuard does **not** collect telemetry, track usage, or transmit your network activity to external servers. All metrics remain on your local machine.
-- **Firewall Isolation**: Application blocking is performed natively by creating inbound and outbound rules in the Windows Defender Firewall.
-- **Command Safety**: System commands are executed via parameterized arguments without shell interpolation to safeguard against command injection.
+- **Local-Only**: FlowGuard does **not** collect telemetry, track usage, or transmit your network activity to external servers. All metrics remain on your local machine; outbound network requests occur only when explicitly triggered by the user (Speed Test or Ping).
+- **Application Firewall Isolation**: Blocking an application creates both **outbound and inbound** Windows Defender Firewall block rules (`FlowGuard_Block_<app>[<hash>]`) bound to the canonical executable path. Core system binaries such as `svchost.exe` are protected from per-app blocking.
+- **Global Lockdown Scope & Limitations**: Global Lockdown adds persistent `FlowGuard_Lockdown_Out` and `FlowGuard_Lockdown_In` block rules across all Windows Defender Firewall profiles (`Domain`, `Private`, `Public`). When Windows Defender Firewall is enabled and local rules are permitted, this blocks standard host Win32 IPv4/IPv6 unicast and multicast traffic (including DNS, mDNS, and outbound DHCP). However, Windows Defender Firewall rules do **not** block traffic if:
+  - Windows Defender Firewall (`mpssvc` / `BFE`) or the active network profile is disabled, overridden by a third-party firewall, or ignores local rules via Group Policy (`AllowLocalFirewallRules=False`);
+  - Traffic uses loopback (`127.0.0.0/8`, `::1`), Authenticated Bypass IPsec rules, kernel/NDIS/VPN filter drivers, or Layer-2 protocols (such as ARP, EAPOL, or LLDP);
+  - Traffic traverses externally bridged Hyper-V/VM/WSL2 switches not filtered by host `mpssvc`, or occurs during early boot before `mpssvc` initializes.
+  - Use `FlowGuard.exe --reset-lockdown` (or `python app.py --reset-lockdown`) from an elevated terminal if you ever need emergency Lockdown removal outside the UI.
+- **Desktop Bridge & Command Safety**: The PyWebView UI is served from an in-process HTTP server bound to `127.0.0.1` on an ephemeral port under a per-launch random URL token (`/{token}/`) with strict `Content-Security-Policy` headers, `ALLOW_FILE_URLS=False`, origin verification, and a narrow `JsBridge` allowlist. System utilities are resolved from Win32 system directories and executed with parameterized argument lists (`shell=False`).
 
 For more details or to report security issues, refer to [SECURITY.md](SECURITY.md).
 

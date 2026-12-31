@@ -1,6 +1,8 @@
 import unittest
 from unittest import mock
+import hashlib
 import os
+import pathlib
 import sys
 import subprocess
 import sqlite3
@@ -71,8 +73,32 @@ class TestFlowGuardDatabase(unittest.TestCase):
 
 
 class TestFlowGuardApi(unittest.TestCase):
+    @staticmethod
+    def _restore_db_globals(orig_cache, orig_mem_fallback):
+        app._DATA_DIR_CACHE = orig_cache
+        app._DB_MEMORY_FALLBACK = orig_mem_fallback
+
     def setUp(self):
-        self.api = app.Api()
+        orig_cache = app._DATA_DIR_CACHE
+        orig_mem_fallback = app._DB_MEMORY_FALLBACK
+        self.addCleanup(self._restore_db_globals, orig_cache, orig_mem_fallback)
+        app._DATA_DIR_CACHE = None
+        app._DB_MEMORY_FALLBACK = False
+
+        self._temp_data_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self._temp_data_dir.cleanup)
+
+        data_dir_patcher = mock.patch(
+            "app.get_data_dir", return_value=self._temp_data_dir.name
+        )
+        data_dir_patcher.start()
+        self.addCleanup(data_dir_patcher.stop)
+
+        migrate_patcher = mock.patch("app._migrate_legacy_db")
+        migrate_patcher.start()
+        self.addCleanup(migrate_patcher.stop)
+
+        self.api = app.Api(start_listener=False)
 
     def tearDown(self):
         if hasattr(self, 'api') and self.api:
@@ -99,8 +125,40 @@ class TestFlowGuardApi(unittest.TestCase):
         self.assertEqual(totals.bytes_recv, 2048)
 
     def test_scan_temp_files_structure(self):
-        categories = self.api.scan_temp_files()
+        with tempfile.TemporaryDirectory() as scan_root:
+            fake_temp = os.path.join(scan_root, "Temp")
+            fake_local = os.path.join(scan_root, "LocalAppData")
+            fake_appdata = os.path.join(scan_root, "AppData")
+            fake_sysroot = os.path.join(scan_root, "Windows")
+            chrome_cache = os.path.join(
+                fake_local, "Google", "Chrome", "User Data", "Default", "Cache"
+            )
+            os.makedirs(fake_temp, exist_ok=True)
+            os.makedirs(fake_appdata, exist_ok=True)
+            os.makedirs(fake_sysroot, exist_ok=True)
+            os.makedirs(chrome_cache, exist_ok=True)
+            with open(os.path.join(fake_temp, "sample.tmp"), "wb") as f:
+                f.write(b"12345")
+            with open(os.path.join(chrome_cache, "cache_0"), "wb") as f:
+                f.write(b"abcdef")
+
+            env_overrides = {
+                "TEMP": fake_temp,
+                "TMP": fake_temp,
+                "LOCALAPPDATA": fake_local,
+                "APPDATA": fake_appdata,
+                "SystemRoot": fake_sysroot,
+            }
+            with mock.patch.dict(os.environ, env_overrides), \
+                 mock.patch("app.get_recycle_bin_info", return_value=(1024, 2)):
+                categories = self.api.scan_temp_files()
+
         self.assertIsInstance(categories, list)
+        cat_ids = {cat["id"] for cat in categories}
+        self.assertIn("user_temp", cat_ids)
+        self.assertIn("chrome_cache", cat_ids)
+        self.assertIn("recycle_bin", cat_ids)
+        scan_root_norm = os.path.normcase(os.path.abspath(scan_root))
         for cat in categories:
             self.assertIn("id", cat)
             self.assertIn("name", cat)
@@ -109,6 +167,11 @@ class TestFlowGuardApi(unittest.TestCase):
             self.assertIn("paths", cat)
             self.assertIsInstance(cat["size_bytes"], (int, float))
             self.assertIsInstance(cat["file_count"], int)
+            for p in cat["paths"]:
+                self.assertTrue(
+                    os.path.normcase(os.path.abspath(p)).startswith(scan_root_norm),
+                    f"Unexpected non-isolated scan path: {p}"
+                )
 
     def test_startup_command(self):
         cmd = app.Api._startup_command()
@@ -116,13 +179,16 @@ class TestFlowGuardApi(unittest.TestCase):
         self.assertTrue(len(cmd) > 0)
 
     def test_rule_name_digest_and_strip(self):
-        digest = app.Api._rule_name_digest(r"c:\program files\app.exe")
-        self.assertEqual(len(digest), 8)
-        rule_name = app.Api._block_rule_name("TestApp", r"c:\program files\app.exe")
+        norm_path = r"c:\program files\app.exe"
+        expected_digest = hashlib.sha256(norm_path.encode("utf-8")).hexdigest()[:16]
+        digest = app.Api._rule_name_digest(norm_path)
+        self.assertEqual(len(digest), 16)
+        self.assertEqual(digest, expected_digest)
+        rule_name = app.Api._block_rule_name("TestApp", norm_path)
         self.assertTrue(rule_name.startswith("FlowGuard_Block_TestApp["))
         self.assertTrue(rule_name.endswith(f"[{digest}]"))
-        stripped = app.Api._strip_rule_hash(rule_name)
-        self.assertEqual(stripped, "TestApp")
+        self.assertEqual(app.Api._strip_rule_hash(rule_name), "TestApp")
+        self.assertEqual(app.Api._strip_rule_hash("FlowGuard_Block_App[abcd1234]"), "App")
 
     def test_prefs_persistence(self):
         prefs_payload = {
@@ -620,15 +686,23 @@ class TestFlowGuardApi(unittest.TestCase):
 
     def test_handle_cli_args_reset_lockdown_failure(self):
         with mock.patch.object(app.Api, "is_admin", return_value=True):
-            with mock.patch.object(app.Api, "toggle_lockdown", return_value={"success": False, "error": "Rule delete failed"}):
+            with mock.patch.object(
+                app.Api,
+                "toggle_lockdown",
+                return_value={"success": False, "error": "Rule delete failed"},
+            ):
                 with self.assertRaises(SystemExit) as cm:
                     app.handle_cli_args(["--reset-lockdown"])
                 self.assertEqual(cm.exception.code, 1)
 
     def test_toggle_firewall_unblock_case_insensitive_legacy(self):
+        legacy_md5 = app.Api._legacy_md5_digest(r"c:\chrome\chrome.exe")
+        legacy_hashed_name = f"FlowGuard_Block_Chrome.exe[{legacy_md5}]"
         current_rules = [
-            {"name": "FlowGuard_Block_Chrome.exe[11111111]", "active": True,
-             "app_raw": "C:\\Chrome\\chrome.exe", "app": "c:\\chrome\\chrome.exe"}
+            {"name": legacy_hashed_name, "active": True,
+             "app_raw": "C:\\Chrome\\chrome.exe", "app": "c:\\chrome\\chrome.exe"},
+            {"name": "FLOWGUARD_BLOCK_LEGACYAPP", "active": True,
+             "app_raw": "", "app": ""},
         ]
         deleted_rules = []
 
@@ -639,13 +713,24 @@ class TestFlowGuardApi(unittest.TestCase):
             return True, ""
 
         with mock.patch.object(self.api, "is_admin", return_value=True):
-            with mock.patch.object(self.api, "_load_flowguard_rules", side_effect=lambda: list(current_rules)):
+            with mock.patch.object(self.api, "_load_flowguard_rules", side_effect=lambda **kw: list(current_rules)):
                 with mock.patch.object(self.api, "_delete_firewall_rule", side_effect=fake_delete):
+                    # Without path or rule_name, hashed rule must NOT be wildcard-deleted
+                    refused = self.api.toggle_firewall("chrome.exe", path="", block=False)
+                    self.assertFalse(refused.get("success"))
+                    self.assertEqual(deleted_rules, [])
+
+                    # With matching path, legacy 8-hex MD5 rule is matched & removed case-insensitively
                     res = self.api.toggle_firewall(
-                        "chrome.exe", path="", block=False
+                        "chrome.exe", path=r"C:\Chrome\chrome.exe", block=False
                     )
                     self.assertTrue(res.get("success"), f"Failed: {res.get('error')}")
-                    self.assertIn("FlowGuard_Block_Chrome.exe[11111111]", deleted_rules)
+                    self.assertIn(legacy_hashed_name, deleted_rules)
+
+                    # Explicit empty-App legacy rule can still be removed with path=""
+                    res_legacy = self.api.toggle_firewall("LegacyApp", path="", block=False)
+                    self.assertTrue(res_legacy.get("success"), f"Failed: {res_legacy.get('error')}")
+                    self.assertIn("FLOWGUARD_BLOCK_LEGACYAPP", deleted_rules)
 
     def test_load_flowguard_rules_case_insensitive(self):
         fake_values = [
@@ -716,7 +801,7 @@ class TestFlowGuardApi(unittest.TestCase):
         conn.close()
 
     def test_schema_migration_known_apps_without_first_seen_column(self):
-        """Regression test: migrating legacy known_apps table without first_seen column should not raise OperationalError."""
+        """Regression test: migrating known_apps without first_seen column must not raise OperationalError."""
         conn = sqlite3.connect(":memory:")
         c = conn.cursor()
         c.execute("CREATE TABLE known_apps (name TEXT PRIMARY KEY)")
@@ -774,12 +859,19 @@ class TestFlowGuardApi(unittest.TestCase):
         with mock.patch.object(self.api, "_load_flowguard_rules", return_value=both):
             self.assertTrue(self.api.is_lockdown_active())
 
-        # Case 2: Only outbound exists and is active (legacy install fallback) -> True
+        # Case 2: Only outbound exists and is active -> False (both Out + In required)
         only_out = [
             {"name": "FlowGuard_Lockdown_Out", "active": True},
         ]
         with mock.patch.object(self.api, "_load_flowguard_rules", return_value=only_out):
-            self.assertTrue(self.api.is_lockdown_active())
+            self.assertFalse(self.api.is_lockdown_active())
+
+        # Case 2b: Only inbound exists and is active -> False
+        only_in = [
+            {"name": "FlowGuard_Lockdown_In", "active": True},
+        ]
+        with mock.patch.object(self.api, "_load_flowguard_rules", return_value=only_in):
+            self.assertFalse(self.api.is_lockdown_active())
 
         # Case 3: Outbound active, but inbound exists and is inactive -> False
         out_active_in_inactive = [
@@ -965,7 +1057,10 @@ class TestFlowGuardApi(unittest.TestCase):
     def test_cleaner_scan_version_invalidation_race(self):
         """Verifies that clean_temp_files increments _scan_version so concurrent scans cannot cache stale data."""
         self.api._scan_version = 5
-        self.api._scan_cache = (time.monotonic(), [{"id": "user_temp", "size_bytes": 1000, "file_count": 5, "paths": []}])
+        self.api._scan_cache = (
+            time.monotonic(),
+            [{"id": "user_temp", "size_bytes": 1000, "file_count": 5, "paths": []}],
+        )
 
         initial_ver = self.api._scan_version
         with mock.patch.object(self.api, "scan_temp_files", return_value=[]):
@@ -1037,19 +1132,136 @@ class TestFlowGuardApi(unittest.TestCase):
 
 
 class TestBuildScript(unittest.TestCase):
-    def test_required_assets_exist(self):
-        self.assertTrue(build_exe.check_assets())
+    def _create_temp_build_root(self, tmp_root):
+        base = pathlib.Path(tmp_root)
+        for name in build_exe.REQUIRED_ASSETS + ["app.py"]:
+            (base / name).write_text("stub", encoding="utf-8")
+        return base
 
-    def test_build_exe_includes_hidden_imports(self):
-        """Verifies that build_exe specifies win32evtlog and win32event hidden imports on Windows."""
-        with mock.patch("subprocess.run") as mock_run:
-            with mock.patch("build_exe.check_assets", return_value=True):
-                with mock.patch("build_exe.ensure_pyinstaller", return_value=True):
-                    build_exe.build()
-                    cmd = mock_run.call_args[0][0]
-                    self.assertIn("--hidden-import", cmd)
-                    self.assertIn("win32evtlog", cmd)
-                    self.assertIn("win32event", cmd)
+    def test_required_assets_exist_and_omit_unused_logo(self):
+        self.assertNotIn("logo.png", build_exe.REQUIRED_ASSETS)
+        self.assertTrue(build_exe.check_assets())
+        with tempfile.TemporaryDirectory() as other_cwd:
+            orig_cwd = os.getcwd()
+            try:
+                os.chdir(other_cwd)
+                self.assertTrue(build_exe.check_assets())
+            finally:
+                os.chdir(orig_cwd)
+
+    def test_build_exe_includes_hidden_imports_noupx_and_checksum(self):
+        """Verifies default build flags, BASE_DIR asset resolution, and SHA-256 generation."""
+        with tempfile.TemporaryDirectory() as tmp_root:
+            base = self._create_temp_build_root(tmp_root)
+            dist_bin = base / "dist" / ("FlowGuard.exe" if sys.platform == "win32" else "FlowGuard")
+
+            def fake_run(cmd, check=True):
+                dist_bin.parent.mkdir(parents=True, exist_ok=True)
+                dist_bin.write_bytes(b"flowguard-binary-payload")
+
+            with mock.patch.object(build_exe, "BASE_DIR", base), \
+                 mock.patch("build_exe.ensure_pyinstaller", return_value=True), \
+                 mock.patch("subprocess.run", side_effect=fake_run) as mock_run, \
+                 mock.patch.dict(os.environ, {"FLOWGUARD_SIGN_CERT": ""}):
+                build_exe.build()
+
+            cmd = mock_run.call_args[0][0]
+            self.assertIn("--noupx", cmd)
+            self.assertIn("--onefile", cmd)
+            if sys.platform == "win32":
+                self.assertIn("--uac-admin", cmd)
+                self.assertIn("--hidden-import", cmd)
+                self.assertIn("win32evtlog", cmd)
+                self.assertIn("win32event", cmd)
+            self.assertEqual(cmd[-1], str(base / "app.py"))
+            self.assertFalse(any("logo.png" in str(arg) for arg in cmd))
+
+            sha_file = pathlib.Path(f"{dist_bin}.sha256")
+            self.assertTrue(sha_file.is_file())
+            expected = hashlib.sha256(b"flowguard-binary-payload").hexdigest()
+            self.assertEqual(
+                sha_file.read_text(encoding="utf-8").strip(),
+                f"{expected}  {dist_bin.name}",
+            )
+
+    def test_build_onedir_and_as_invoker_flags(self):
+        with tempfile.TemporaryDirectory() as tmp_root:
+            base = self._create_temp_build_root(tmp_root)
+            with mock.patch.object(build_exe, "BASE_DIR", base), \
+                 mock.patch("build_exe.ensure_pyinstaller", return_value=True), \
+                 mock.patch("subprocess.run") as mock_run:
+                build_exe.build(onedir=True, as_invoker=True)
+
+            cmd = mock_run.call_args[0][0]
+            self.assertIn("--noupx", cmd)
+            self.assertNotIn("--onefile", cmd)
+            self.assertNotIn("--uac-admin", cmd)
+
+        parsed = build_exe.parse_args(["--onedir", "--as-invoker", "--auto-install"])
+        self.assertTrue(parsed.onedir)
+        self.assertTrue(parsed.as_invoker)
+        self.assertTrue(parsed.auto_install)
+
+    def test_ensure_pyinstaller_requires_explicit_auto_install(self):
+        orig_import = __import__
+
+        def fake_import(name, *args, **kwargs):
+            if name == "PyInstaller":
+                raise ImportError("missing")
+            return orig_import(name, *args, **kwargs)
+
+        with mock.patch("builtins.__import__", side_effect=fake_import), \
+             mock.patch("subprocess.run") as mock_run:
+            self.assertFalse(build_exe.ensure_pyinstaller(auto_install=False))
+            mock_run.assert_not_called()
+            self.assertTrue(build_exe.ensure_pyinstaller(auto_install=True))
+            mock_run.assert_called_once_with(
+                [sys.executable, "-m", "pip", "install", build_exe.PINNED_PYINSTALLER],
+                check=True,
+            )
+
+    def test_build_log_sanitization_and_optional_signing(self):
+        with tempfile.TemporaryDirectory() as tmp_root:
+            base = pathlib.Path(tmp_root)
+            secret_dir = base / "dist"
+            secret_dir.mkdir(parents=True, exist_ok=True)
+            target_bin = secret_dir / "FlowGuard.exe"
+            target_bin.write_bytes(b"exe")
+            with mock.patch.object(build_exe, "BASE_DIR", base):
+                cmd = [
+                    sys.executable, "-m", "PyInstaller",
+                    "--distpath", str(secret_dir),
+                    "--add-data", f"{base / 'index.html'};.",
+                    str(base / "app.py"),
+                ]
+                logged = build_exe._format_command_for_log(cmd, ";")
+                self.assertNotIn(str(base), logged)
+                self.assertIn("index.html;.", logged)
+                self.assertIn("dist", logged)
+
+            thumb = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"
+            with mock.patch.object(sys, "platform", "win32"), \
+                 mock.patch("build_exe._find_signtool", return_value=r"C:\SDK\signtool.exe"), \
+                 mock.patch("subprocess.run") as mock_sign_run, \
+                 mock.patch.dict(os.environ, {
+                     "FLOWGUARD_SIGN_CERT": thumb,
+                     "FLOWGUARD_TIMESTAMP_URL": "http://timestamp.example",
+                 }):
+                self.assertTrue(build_exe._sign_binary(target_bin))
+                sign_cmd = mock_sign_run.call_args[0][0]
+                self.assertIn("/sha1", sign_cmd)
+                self.assertIn(thumb, sign_cmd)
+                self.assertIn("/tr", sign_cmd)
+
+            with mock.patch.object(sys, "platform", "win32"), \
+                 mock.patch("build_exe._find_signtool", return_value=None), \
+                 mock.patch.dict(os.environ, {"FLOWGUARD_SIGN_CERT": thumb}):
+                self.assertFalse(build_exe._sign_binary(target_bin))
+
+            with mock.patch.object(sys, "platform", "win32"), \
+                 mock.patch("build_exe._find_signtool", return_value="signtool.exe"), \
+                 mock.patch.dict(os.environ, {"FLOWGUARD_SIGN_CERT": "not-a-cert-or-thumbprint"}):
+                self.assertFalse(build_exe._sign_binary(target_bin))
 
 
 if __name__ == "__main__":
