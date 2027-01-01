@@ -1258,7 +1258,7 @@ function getLocalDateKey(date) {
 
 function checkDataCap(todayTotals) {
     const capGB = Number(prefs.dataCapGB) || 0;
-    if (!capGB || !todayTotals) return;
+    if (!capGB || !todayTotals || !prefs.notifications) return;
     const usedBytes = (todayTotals.sent || 0) + (todayTotals.recv || 0);
     const usedGB = usedBytes / 1073741824;
     let stage = null;

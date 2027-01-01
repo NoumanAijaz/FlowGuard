@@ -1058,3 +1058,99 @@ class TestBackendSecurityRegressions(unittest.TestCase):
         raw_pixels = zlib.decompress(bytes(idat))
         self.assertEqual(raw_pixels[0], 0)
         self.assertEqual(raw_pixels[4], 0)
+
+    def test_ping_host_rejects_newline_before_spawning_subprocess(self):
+        with mock.patch("app.subprocess.run") as mock_run, \
+             mock.patch("app._get_system_tool", return_value="powershell.exe"):
+            for bad in ("1.1.1.1\n", "1.1.1.1\r\n", "example.com\x00"):
+                res = self.api.ping_host(bad)
+                self.assertFalse(res["success"], msg=repr(bad))
+                self.assertIn("invalid", res["error"].lower(), msg=repr(bad))
+            mock_run.assert_not_called()
+
+    def test_kill_process_rejects_non_finite_or_bool_create_time(self):
+        fake_proc = mock.MagicMock()
+        fake_proc.ppid.return_value = 99999
+        fake_proc.parents.return_value = []
+        fake_proc.name.return_value = "target.exe"
+        fake_proc.create_time.return_value = 1000.0
+        fake_proc.exe.return_value = r"C:\Apps\target.exe"
+
+        with mock.patch("app.psutil.Process", return_value=fake_proc):
+            for bad_ct in ("nan", float("nan"), float("inf"), float("-inf"), True, False):
+                res = self.api.kill_process(4242, expected_name="target.exe", expected_create_time=bad_ct)
+                self.assertFalse(res["success"], msg=repr(bad_ct))
+                self.assertIn("creation time", res["error"].lower(), msg=repr(bad_ct))
+            fake_proc.terminate.assert_not_called()
+
+    def test_missing_system_tools_are_handled_gracefully(self):
+        def missing_tool(name):
+            raise FileNotFoundError(f"Missing {name}")
+
+        # _run_netsh must return (False, err) instead of raising
+        with mock.patch("app._get_system_tool", side_effect=missing_tool):
+            ok, err = app.Api._run_netsh(["advfirewall", "show", "allprofiles"])
+            self.assertFalse(ok)
+            self.assertIn("Missing netsh", err)
+
+        # _ping_via_powershell must return None so ping_host falls back to ping.exe
+        ping_fallback_res = {"success": True, "host": "1.1.1.1", "sent": 1, "received": 1,
+                             "loss_pct": 0, "min_ms": 5.0, "avg_ms": 5.0, "max_ms": 5.0}
+        with mock.patch("app._get_system_tool", side_effect=missing_tool), \
+             mock.patch.object(self.api, "_ping_via_ping_exe", return_value=ping_fallback_res) as fallback:
+            res = self.api.ping_host("1.1.1.1", count=1)
+            self.assertTrue(res["success"])
+            fallback.assert_called_once_with("1.1.1.1", 1)
+
+        # _ping_via_ping_exe must return error dict when ping.exe is missing
+        with mock.patch("app._get_system_tool", side_effect=missing_tool):
+            res = self.api._ping_via_ping_exe("1.1.1.1", 1)
+            self.assertFalse(res["success"])
+            self.assertIn("Missing ping", res["error"])
+
+        # get_network_devices must preserve IPv4 results if netsh is missing
+        arp_out = "  192.168.1.1           aa-bb-cc-dd-ee-ff     dynamic\n"
+
+        def only_arp(name):
+            if name == "arp":
+                return "arp.exe"
+            raise FileNotFoundError(f"Missing {name}")
+
+        with mock.patch("app._get_system_tool", side_effect=only_arp), \
+             mock.patch("app.subprocess.run", return_value=mock.MagicMock(stdout=arp_out)):
+            devices = self.api.get_network_devices()
+            self.assertEqual(len(devices), 1)
+            self.assertEqual(devices[0]["ip"], "192.168.1.1")
+
+    def test_clean_temp_files_deduplicates_category_ids_and_ignores_non_strings(self):
+        fake_cats = [{"id": "user_temp", "name": "User Temp", "paths": [r"C:\Fake\Temp"],
+                      "size_bytes": 100, "file_count": 1}]
+        with mock.patch.object(self.api, "scan_temp_files", return_value=fake_cats), \
+             mock.patch("app.clean_dir", return_value=(100, 1, [])) as mock_clean:
+            res = self.api.clean_temp_files(["user_temp", "user_temp", {"bad": 1}])
+        self.assertTrue(res["success"])
+        self.assertEqual(mock_clean.call_count, 1)
+        self.assertEqual(res["freed_bytes"], 100)
+        self.assertEqual(res["deleted_files"], 1)
+
+    def test_get_process_connections_rejects_bool_and_negative_pids(self):
+        with mock.patch("app.psutil.Process") as mock_proc:
+            for bad_pid in (True, False, -1):
+                res = self.api.get_process_connections(bad_pid)
+                self.assertFalse(res["success"], msg=repr(bad_pid))
+                self.assertIn("invalid pid", res["error"].lower(), msg=repr(bad_pid))
+            mock_proc.assert_not_called()
+
+    def test_get_network_devices_rejects_non_ipv6_hex_tokens(self):
+        fake_v6 = (
+            "dead                  aa-bb-cc-dd-ee-ff     Reachable\n"
+            "fe80::1%12            11-22-33-44-55-66     Reachable\n"
+        )
+        with mock.patch("app._get_system_tool", side_effect=lambda name: f"{name}.exe"), \
+             mock.patch("app.subprocess.run", side_effect=[
+                 mock.MagicMock(stdout=""),
+                 mock.MagicMock(stdout=fake_v6),
+             ]):
+            devices = self.api.get_network_devices()
+        self.assertEqual(len(devices), 1)
+        self.assertEqual(devices[0]["ip"], "fe80::1%12")

@@ -1523,10 +1523,15 @@ class Api:
                 if (name or "").lower() != str(expected_name).strip().lower():
                     return {"success": False, "error": "Process identity mismatch (PID may have been reused)."}
             if expected_create_time is not None and expected_create_time != "":
+                if isinstance(expected_create_time, bool):
+                    return {"success": False, "error": "Invalid process creation time."}
                 try:
                     exp_ct = float(expected_create_time)
                     actual_ct = float(p.create_time())
                 except (TypeError, ValueError):
+                    return {"success": False, "error": "Invalid process creation time."}
+                # Non-finite values (e.g. NaN) would otherwise make abs(...) > 1.0 False.
+                if not math.isfinite(exp_ct) or not math.isfinite(actual_ct):
                     return {"success": False, "error": "Invalid process creation time."}
                 if abs(actual_ct - exp_ct) > 1.0:
                     return {"success": False, "error": "Process creation time mismatch (PID may have been reused)."}
@@ -1560,8 +1565,13 @@ class Api:
     def get_process_connections(self, pid):
         """Returns active network connections for a given process PID."""
         connections = []
+        if isinstance(pid, bool):
+            return {"success": False, "error": "Invalid PID.", "connections": []}
         try:
-            proc = psutil.Process(int(pid))
+            pid_int = int(pid)
+            if pid_int < 0:
+                return {"success": False, "error": "Invalid PID.", "connections": []}
+            proc = psutil.Process(pid_int)
             # Prefer net_connections (psutil>=5.7) fallback to deprecated connections
             try:
                 conns = proc.net_connections(kind='inet')
@@ -1889,8 +1899,8 @@ class Api:
     def _run_netsh(args):
         """Runs a netsh command, returning (ok, decoded_error)."""
         creationflags = getattr(subprocess, 'CREATE_NO_WINDOW', 0x08000000)
-        netsh_bin = _get_system_tool('netsh')
         try:
+            netsh_bin = _get_system_tool('netsh')
             result = subprocess.run([netsh_bin] + args, capture_output=True, timeout=30, creationflags=creationflags)
         except subprocess.TimeoutExpired:
             return False, "Firewall command timed out."
@@ -2486,8 +2496,8 @@ class Api:
         creationflags = getattr(subprocess, 'CREATE_NO_WINDOW', 0x08000000)
 
         # 1. IPv4 ARP scan
-        arp_bin = _get_system_tool('arp')
         try:
+            arp_bin = _get_system_tool('arp')
             result = subprocess.run([arp_bin, '-a'], capture_output=True, text=True,
                                     errors='ignore', timeout=10, creationflags=creationflags)
             for line in result.stdout.splitlines():
@@ -2529,8 +2539,8 @@ class Api:
             print(f"ARP scan error: {e}")
 
         # 2. IPv6 Neighbor scan via netsh
-        netsh_bin = _get_system_tool('netsh')
         try:
+            netsh_bin = _get_system_tool('netsh')
             result_v6 = subprocess.run([netsh_bin, 'interface', 'ipv6', 'show', 'neighbors'],
                                        capture_output=True, text=True, errors='ignore',
                                        timeout=10, creationflags=creationflags)
@@ -2543,6 +2553,10 @@ class Api:
                     state = state_raw.strip()
                     ip_lower = ip.lower()
                     ip_base = ip_lower.split('%')[0]
+                    try:
+                        ipaddress.IPv6Address(ip_base)
+                    except ValueError:
+                        continue
                     if ip_base == '::1' or ip_base.startswith('ff'):
                         continue
                     mac_norm = mac.lower().replace(':', '-')
@@ -2897,9 +2911,11 @@ class Api:
             categories = self.scan_temp_files(force=False)
             cat_map = {c["id"]: c for c in categories}
 
+            seen_cats = set()
             for cat_id in category_ids:
-                if cat_id not in cat_map:
+                if not isinstance(cat_id, str) or cat_id in seen_cats or cat_id not in cat_map:
                     continue
+                seen_cats.add(cat_id)
                 cat = cat_map[cat_id]
                 if cat_id == "recycle_bin":
                     before_size, before_count = get_recycle_bin_info()
@@ -3170,7 +3186,10 @@ class Api:
 
     def ping_host(self, host, count=4):
         """Pings a host and returns latency statistics (locale-independent)."""
-        host = str(host or "").strip()
+        raw_host = str(host or "")
+        if any(ch in raw_host for ch in ("\r", "\n", "\x00")):
+            return {"success": False, "error": "Invalid hostname or IP address."}
+        host = raw_host.strip()
         # A leading '-' would be parsed as a ping.exe/powershell option rather
         # than a host (e.g. '-t' pings forever until the subprocess times out).
         if host.startswith('-') or len(host) > 253 or not re.match(r'^[A-Za-z0-9.\-:]+\Z', host, re.ASCII):
@@ -3193,8 +3212,8 @@ class Api:
             "\"Count=$($r.Count);Avg=$($r.Average);Min=$($r.Minimum);Max=$($r.Maximum)\""
         ).format(host=host.replace("'", "''"), count=count)
         creationflags = getattr(subprocess, 'CREATE_NO_WINDOW', 0x08000000)
-        ps_bin = _get_system_tool('powershell')
         try:
+            ps_bin = _get_system_tool('powershell')
             res = subprocess.run(
                 [ps_bin, '-NoProfile', '-NonInteractive', '-Command', script],
                 capture_output=True, text=True, errors='ignore', timeout=45, creationflags=creationflags)
@@ -3239,8 +3258,8 @@ class Api:
     def _ping_via_ping_exe(self, host, count):
         """Fallback parser for the classic ping.exe output."""
         creationflags = getattr(subprocess, 'CREATE_NO_WINDOW', 0x08000000)
-        ping_bin = _get_system_tool('ping')
         try:
+            ping_bin = _get_system_tool('ping')
             res = subprocess.run([ping_bin, '-n', str(count), '-w', '2000', host],
                                  capture_output=True, text=True,
                                  errors='ignore', timeout=30, creationflags=creationflags)

@@ -603,3 +603,24 @@ test('mem-mini-bar avoids inline style attributes and updates width via CSSOM', 
     assert.equal(bars[0].style.width, '100%');
     assert.equal(bars[1].style.width, '25%');
 });
+
+test('checkDataCap does not consume daily alert flag when notifications are disabled', () => {
+    const store = new Map();
+    const localStorageMock = {
+        getItem: k => (store.has(k) ? store.get(k) : null),
+        setItem: (k, v) => store.set(k, String(v)),
+        removeItem: k => store.delete(k)
+    };
+    const toast = makeElement();
+    const run = loadScript({}, { toast }, { localStorage: localStorageMock });
+    run('prefs.dataCapGB = 1; prefs.notifications = false;');
+    run('checkDataCap({ sent: 0, recv: 1.1 * 1073741824 });');
+    assert.equal(toast.classList.contains('show'), false);
+    assert.equal(store.size, 0);
+
+    run('prefs.notifications = true;');
+    run('checkDataCap({ sent: 0, recv: 1.1 * 1073741824 });');
+    assert.equal(toast.classList.contains('show'), true);
+    assert.equal(store.size, 1);
+    run('if (toastTimeoutId) clearTimeout(toastTimeoutId);');
+});
